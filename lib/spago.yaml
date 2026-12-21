@@ -1,0 +1,4 @@
+package:
+  name: prove
+  description: Write theorems about PureScript code in PureScript
+  dependencies: []

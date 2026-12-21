@@ -1,0 +1,7 @@
+package:
+  name: prove-bogus
+  description: Theorems the checker must reject
+  dependencies:
+    - prelude
+    - prove
+    - unsafe-coerce

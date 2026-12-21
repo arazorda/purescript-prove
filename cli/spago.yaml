@@ -1,0 +1,28 @@
+package:
+  name: prove-cli
+  description: Checks theorems written with the prove library
+  dependencies:
+    - argonaut-codecs
+    - argonaut-core
+    - arrays
+    - console
+    - effect
+    - enums
+    - either
+    - exceptions
+    - foldable-traversable
+    - foreign-object
+    - maybe
+    - numbers
+    - node-fs
+    - node-path
+    - node-process
+    - ordered-collections
+    - prelude
+    - strings
+    - transformers
+    - tuples
+  test:
+    main: Test.Main
+    dependencies:
+      - prove-examples

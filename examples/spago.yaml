@@ -1,0 +1,9 @@
+package:
+  name: prove-examples
+  description: Theorems that hold, and bogus ones the checker must reject
+  dependencies:
+    - either
+    - maybe
+    - prelude
+    - prove
+    - tuples

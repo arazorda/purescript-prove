@@ -1,0 +1,16 @@
+# Dependencies and build output
+/node_modules
+/.spago
+/output
+/dist
+/.purs-prove
+.spec-results
+
+# PureScript tooling
+.purs-repl
+.psc-ide-port
+.psa-stash
+
+# Logs and OS files
+*.log
+.DS_Store
