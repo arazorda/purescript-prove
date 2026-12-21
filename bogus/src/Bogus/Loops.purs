@@ -39,3 +39,22 @@ foreverIsFive = theorem (forever 0 === 5) qed
 -- | Induction that never reaches a first case.
 positive :: Int -> Theorem
 positive n = theorem (holds (n > 0)) (by [ positive (n - 1) ])
+
+data Never = Never Never
+
+-- | Never returns, so it can't be taken to return something impossible.
+spin :: Int -> Never
+spin n = spin (n + 1)
+
+fromNever :: Never -> Theorem
+fromNever x = theorem (1 === 2) case x of
+  Never inner -> by [ fromNever inner ]
+
+spinProvesAnything :: Theorem
+spinProvesAnything = theorem (1 === 2) (by [ fromNever (spin 0) ])
+
+around :: Int -> Int
+around n = around (n + 1)
+
+aroundIsFive :: Theorem
+aroundIsFive = theorem (around 0 === 5) qed

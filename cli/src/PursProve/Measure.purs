@@ -6,6 +6,8 @@
 module PursProve.Measure
   ( Measure(..)
   , Param
+  , helpersOf
+  , isStructural
   , measures
   ) where
 
@@ -30,59 +32,89 @@ data Measure
   -- | The number itself, when it is positive.
   | Size String
   | Length String
+  -- | How big these pieces of data are together.
+  | Total (Array String)
+  -- | What Lean finds, when it is told what the function has looked at.
+  | Auto
 
 type Call = { args :: Array Expr, smaller :: Array String, tests :: Array Expr }
 
--- | Guesses for one function, best first. None means Lean should look by itself.
-measures :: Array QName -> Array Param -> Expr -> Array Measure
-measures group params body =
-  if null calls || any structural positions then []
-  else concatMap guesses (mapWithIndex Tuple params)
+-- | Whether every call is on a part of an argument, which Lean sees by itself.
+isStructural :: Array QName -> Array Param -> Expr -> Boolean
+isStructural group params body =
+  if Array.length group > 1 then all (\c -> any (isPart c) c.args) calls
+  else null calls || any (\i -> all (\c -> maybe false (isPart c) (index c.args i)) calls) (mapWithIndex const params)
   where
   calls = callsIn group (map _.name params) body
-  positions = mapWithIndex const params
-  argsAt i = mapMaybe (\c -> index c.args i) calls
 
-  structural i = all (\c -> maybe false (isPart c) (index c.args i)) calls
-  isPart c = case _ of
-    Local _ x -> elem x c.smaller
-    _ -> false
+isPart :: Call -> Expr -> Boolean
+isPart c = case _ of
+  Local _ x -> elem x c.smaller
+  _ -> false
 
-  guesses (Tuple i p) = case p.type_ of
-    TCon (QName "Prim" "Int")
-      | any (steps "sub" p.name) (argsAt i) -> map (down p.name) (bounds p.name) <> [ Down p.name Nothing 0, Size p.name ]
-      | any (steps "add" p.name) (argsAt i) -> map (up p.name) (bounds p.name) <> [ Size p.name ]
-      | any (not <<< same p.name) (argsAt i) -> [ Size p.name ]
-    TApp (TCon (QName "Prim" "Array")) _
-      | any (not <<< same p.name) (argsAt i) -> [ Length p.name ]
+-- | Functions that make an argument of a recursive call, which may shrink it.
+helpersOf :: Array QName -> Array Param -> Expr -> Array QName
+helpersOf group params body = Array.nub do
+  c <- callsIn group (map _.name params) body
+  arg <- c.args
+  case spine arg of
+    { head: Global _ g, args } | not (null args), not (elem g group) -> [ g ]
     _ -> []
 
-  same x = case _ of
-    Local _ y -> x == y
-    _ -> false
+-- | Guesses for one function, best first. None means Lean should look by itself.
+measures :: Array QName -> Array Param -> Expr -> Array Measure
+measures group params body
+  | isStructural group params body = []
+  | otherwise =
+      concatMap guesses (mapWithIndex Tuple params)
+        <> (if null changing then [] else [ Auto ])
+        <> (if Array.length changing > 1 then [ Total changing ] else [])
+      where
+      calls = callsIn group (map _.name params) body
+      argsAt i = mapMaybe (\c -> index c.args i) calls
+      changing = mapMaybe
+        (\(Tuple i p) -> if isData p.type_ && (Array.length group > 1 || any (not <<< same p.name) (argsAt i)) then Just p.name else Nothing)
+        (mapWithIndex Tuple params)
+      isData = case _ of
+        TCon (QName home _) -> home /= "Prim"
+        TApp t _ -> isData t
+        _ -> false
 
-  steps op x e = case spine e of
-    { head: Global _ (QName _ member), args: [ _, a, _ ] } -> member == op && same x a
-    _ -> false
+      guesses (Tuple i p) = case p.type_ of
+        TCon (QName "Prim" "Int")
+          | any (steps "sub" p.name) (argsAt i) -> map (down p.name) (bounds p.name) <> [ Down p.name Nothing 0, Size p.name ]
+          | any (steps "add" p.name) (argsAt i) -> map (up p.name) (bounds p.name) <> [ Size p.name ]
+          | any (not <<< same p.name) (argsAt i) -> [ Size p.name ]
+        TApp (TCon (QName "Prim" "Array")) _
+          | any (not <<< same p.name) (argsAt i) -> [ Length p.name ]
+        _ -> []
 
-  down x b = Down x (Just b.bound) (if b.strict then 1 else 0)
-  up x b = Up x b.bound (if b.strict then 1 else 0)
+      same x = case _ of
+        Local _ y -> x == y
+        _ -> false
 
-  -- What a variable is compared with on the way to a call. Strict means that the
-  -- bound itself still leads to a call.
-  bounds x = nubBounds (concatMap (concatMap (comparisons x) <<< _.tests) calls)
-  nubBounds = Array.nubByEq (\a b -> a.strict == b.strict && sameExpr a.bound b.bound)
-  comparisons x e = case spine e of
-    { head: Global _ (QName _ op), args: [ _, a, b ] }
-      | same x a, fixed x b -> bound b op
-      | same x b, fixed x a -> bound a op
-      | otherwise -> comparisons x a <> comparisons x b
-    { args } -> concatMap (comparisons x) args
-  bound e op
-    | elem op [ "eq", "notEq" ] = [ { bound: e, strict: false } ]
-    | elem op [ "lessThan", "greaterThan", "lessThanOrEq", "greaterThanOrEq" ] = [ { bound: e, strict: false }, { bound: e, strict: true } ]
-    | otherwise = []
-  fixed x e = all (\y -> y /= x && elem y (map _.name params)) (freeLocals e) && not (any (\g -> elem g group) (globals e))
+      steps op x e = case spine e of
+        { head: Global _ (QName _ member), args: [ _, a, _ ] } -> member == op && same x a
+        _ -> false
+
+      down x b = Down x (Just b.bound) (if b.strict then 1 else 0)
+      up x b = Up x b.bound (if b.strict then 1 else 0)
+
+      -- What a variable is compared with on the way to a call. Strict means that the
+      -- bound itself still leads to a call.
+      bounds x = nubBounds (concatMap (concatMap (comparisons x) <<< _.tests) calls)
+      nubBounds = Array.nubByEq (\a b -> a.strict == b.strict && sameExpr a.bound b.bound)
+      comparisons x e = case spine e of
+        { head: Global _ (QName _ op), args: [ _, a, b ] }
+          | same x a, fixed x b -> bound b op
+          | same x b, fixed x a -> bound a op
+          | otherwise -> comparisons x a <> comparisons x b
+        { args } -> concatMap (comparisons x) args
+      bound e op
+        | elem op [ "eq", "notEq" ] = [ { bound: e, strict: false } ]
+        | elem op [ "lessThan", "greaterThan", "lessThanOrEq", "greaterThanOrEq" ] = [ { bound: e, strict: false }, { bound: e, strict: true } ]
+        | otherwise = []
+      fixed x e = all (\y -> y /= x && elem y (map _.name params)) (freeLocals e) && not (any (\g -> elem g group) (globals e))
 
 sameExpr :: Expr -> Expr -> Boolean
 sameExpr a b = case a, b of

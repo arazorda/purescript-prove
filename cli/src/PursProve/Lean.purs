@@ -130,22 +130,36 @@ theorem «PS-».model.step (m m' : Int32) (h : m' = m - 1) (h0 : m ≠ 0) : m'.t
 
 -- | `ps_first ... ps_end` keeps the first of its commands that Lean accepts. It
 -- | stops early at an error that isn't about whether a recursion ends.
+-- |
+-- | `ps_partial` starts the last resort: commands that define the function without
+-- | saying that it ends. Lean only allows that where it can't lead to a contradiction,
+-- | and this reports it.
 firstCommand :: String
 firstCommand =
   """open Lean Elab Command in
-elab "ps_first " cs:command* " ps_end" : command => do
-  for h : i in [0:cs.size] do
-    let before ← get
-    set { before with messages := {} }
-    elabCommand cs[i]
+elab "ps_first " cs:command* " ps_partial " ps:command* " ps_end" : command => do
+  let start ← get
+  let mut failed := start
+  for c in cs do
+    set { start with messages := {} }
+    elabCommand c
     let after ← get
     let mut ends := true
     for m in after.messages.toList do
       if m.severity == .error && ((← m.data.toString).splitOn "termination").length > 1 then ends := false
-    if ends || i + 1 == cs.size then
-      set { after with messages := before.messages ++ after.messages }
+    failed := { after with messages := start.messages ++ after.messages }
+    if ends then
+      set failed
       return
-    set before
+  if ps.size > 0 then
+    set { start with messages := {} }
+    for c in ps do elabCommand c
+    let after ← get
+    unless after.messages.hasErrors do
+      set { after with messages := start.messages ++ after.messages }
+      logInfo "ps_partial"
+      return
+  set failed
 """
 
 -- | `ps_known ... ps_else ... ps_end` uses the first part, or the second if any of

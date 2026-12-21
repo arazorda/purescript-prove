@@ -24,6 +24,7 @@ import Numbers.Proofs as Numbers
 import PursProve.CoreFn (QName(..))
 import PursProve.Lean (foreignModel, header)
 import PursProve.Run (run)
+import Sorting.Proofs as Sorting
 
 main :: Effect Unit
 main = do
@@ -89,7 +90,7 @@ bogusFails = do
     failedModules = nub (map (fromMaybe "" <<< flip Array.index 1 <<< String.split (String.Pattern ".")) r.failed)
   pure
     ( (if r.status == 1 then [] else [ "exit status " <> show r.status <> "\n" <> r.text ])
-        <> map (_ <> " was proved") ((r.proved \\ [ "Bogus.Private.visible", "Bogus.Conjured.vacuous" ]))
+        <> map (_ <> " was proved") ((r.proved \\ [ "Bogus.Private.visible", "Bogus.Conjured.vacuous", "Bogus.Loops.fromNever" ]))
         <> map (_ <> " wasn't reported") (modules \\ failedModules)
     )
 
@@ -111,6 +112,8 @@ factsHold = pure (mapMaybe (\(Tuple name fact) -> if fact then Nothing else Just
     , Tuple "rounding" Numbers.rounding
     , Tuple "loops" Loops.loops
     , Tuple "arrays" Library.arrays
+    , Tuple "lists" Library.lists
+    , Tuple "sorting" Sorting.sorting
     ]
 
 -- | Runs each modelled operation in Lean and in JavaScript on the values where

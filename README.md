@@ -114,6 +114,14 @@ result for the same arguments. The checker lists the ones it took that on trust 
 Taken to be pure functions, because they are foreign: Effect.Console.log, Programs.checksum
 ```
 
+A function whose recursive call is the last thing it does is accepted even if nobody knows
+that it ends. Proofs about it then mean "if this finishes, the result is right", and the
+checker lists it:
+
+```
+May run forever for some arguments, and the proofs only cover the others: Sorting.collatz
+```
+
 About an `Effect`, you can prove which effects run and in what order, but not what they do.
 About an `Aff`, you can prove little, because its operations are all JavaScript.
 
@@ -121,8 +129,8 @@ About an `Aff`, you can prove little, because its operations are all JavaScript.
 
 A theorem that reaches one of these fails and says why:
 
-- Recursion that can't be seen to end. In the libraries, that's `sort`, `nubBy` and
-  `range` for `List`
+- Recursion that can't be seen to end, unless the recursive call is the last thing the
+  function does (see below)
 - Types that contain functions from themselves, such as `newtype F = F (F -> Int)`
 - `unsafeCoerce`, and other foreign functions that promise a value of any type
 

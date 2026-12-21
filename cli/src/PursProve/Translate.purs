@@ -38,10 +38,10 @@ import PursProve.CoreFn (Alt, Bind, Binder(..), Body(..), Expr(..), Literal(..),
 import PursProve.Docs (DataDecl, Docs, Ty(..))
 import PursProve.Elaborate (Definition, closeRows, elaborate)
 import PursProve.Env (Env, Loaded, Sig, classFields, constructorOf, dataDecl, fn, foralls, lookupIn, lookupSig, mkEnv, normalType, splitArrows, substType, typeGroup, typeSpine)
-import PursProve.Expr (abstract, applyTo, beta, globals, mentions, rewrite, rewriteOnce, settle, spine, substitute)
+import PursProve.Expr (abstract, applyTo, beta, freeLocals, globals, mentions, rewrite, rewriteOnce, settle, spine, substitute)
 import PursProve.Known (known)
 import PursProve.Lean (foreignModel, foreignType, foreignValue, helpers, laws, modelsIn, quote, root, shortcut, stringLit)
-import PursProve.Measure (Measure(..), Param, measures)
+import PursProve.Measure (Measure(..), Param, helpersOf, isStructural, measures)
 
 -- | Where a line of Lean came from, to report its errors there.
 type Loc = { path :: String, pos :: Pos, name :: QName }
@@ -85,6 +85,8 @@ type St =
   , inner :: Set String
   -- | Whether matches record what they looked at, for proofs that a recursion ends.
   , remember :: Boolean
+  -- | Lemmas that a function doesn't return more than it's given.
+  , shrinking :: Map QName (Array String)
   }
 
 type M = ExceptT String (State St)
@@ -133,7 +135,7 @@ translate modules theorems =
   }
   where
   Tuple results final = runState (traverse (\t -> runExceptT (need (ValueNode t.name))) theorems)
-    { env: mkEnv modules, status: Map.empty, lines: [], uses: Set.empty, types: [], assumed: [], looping: Set.empty, equations: Map.empty, inner: Set.empty, remember: false }
+    { env: mkEnv modules, status: Map.empty, lines: [], uses: Set.empty, types: [], assumed: [], looping: Set.empty, equations: Map.empty, inner: Set.empty, remember: false, shrinking: Map.empty }
 
 -- Emitting declarations on demand
 
@@ -454,15 +456,21 @@ declareCycle path definitions = do
     together ls = case ls of
       [ one ] -> one
       _ -> [ plain "mutual" ] <> concat ls <> [ plain "end" ]
+    own = together (map _.lines parts)
+    ends e = map (\l -> l { text = e })
+    with choose = together (parts <#> \p -> p.lines <> maybe [] (\e -> ends e (Array.take 1 p.lines)) (choose p.endings))
     guesses = foldl max 0 (map (length <<< _.endings) parts)
-    attempt i = together
-      ( parts <#> \p -> p.lines <> case Array.index p.endings (min i (length p.endings - 1)) of
-          Just e -> map (\l -> l { text = e }) (Array.take 1 p.lines)
-          Nothing -> []
-      )
+    attempts
+      | guesses == 0 = []
+      -- Lean wants to be told what shrinks in all of them or in none.
+      | any (null <<< _.endings) parts = [ with (map _.text <<< Array.find (not <<< _.measured)) ]
+      | otherwise = Array.range 0 (guesses - 1) <#> \i -> with \es -> _.text <$> Array.index es (min i (length es - 1))
+    lastResort = case traverse _.partial parts of
+      Just instances | recursive -> concat instances <> with (const (Just "partial_fixpoint"))
+      _ -> []
   emit $ (_ <> concatMap _.equation parts)
-    if guesses == 0 || any (null <<< _.endings) parts then together (map _.lines parts)
-    else [ plain "ps_first" ] <> concatMap attempt (Array.range 0 (guesses - 1)) <> together (map _.lines parts) <> [ plain "ps_end" ]
+    if null attempts && null lastResort then own
+    else [ { text: "ps_first", loc: join (_.loc <$> (Array.head =<< _.lines <$> Array.head parts)) } ] <> concat attempts <> own <> [ plain "ps_partial" ] <> lastResort <> [ plain "ps_end" ]
 
 -- | Moves local functions out, and makes the copies of functions over open records
 -- | that these definitions need. Local functions that call back into the definitions
@@ -501,10 +509,14 @@ elaborateAll given = do
   register types group = for_ types \(Tuple name t) -> modify_ \s -> s
     { env = s.env { made = Map.insert name t s.env.made, groups = Map.insert name group s.env.groups } }
 
+type Ending = { text :: String, measured :: Boolean }
+
 type Declared =
   { lines :: Array Line
   -- | Ways to show that its recursion ends, if Lean may need one.
-  , endings :: Array String
+  , endings :: Array Ending
+  -- | What Lean needs to know to define it without showing that it ends.
+  , partial :: Maybe (Array Line)
   -- | What it is equal to, when Lean needs to be told.
   , equation :: Array Line
   }
@@ -517,19 +529,22 @@ declareBind group loc signature expr = do
   let
     start keyword = keyword <> " " <> globalName loc.name <> sig.binders <> " : "
     guesses = if null group then [] else measures group sig.params sig.body
+    shrinks = if null group then pure [] else concat <$> traverse shrinking (helpersOf group sig.params sig.body)
   if isTheorem then do
     let { head, args } = spine sig.body
     case head, args of
       Global _ (QName "Proof" "theorem"), [ law, reason ] -> do
         statement <- expression law
         steps <- proof loc reason
-        endings <- traverse ending guesses
+        lemmas <- if null guesses then pure [] else shrinks
+        endings <- traverse (ending group lemmas) guesses
         looping <- gets _.looping
         inner <- gets _.inner
         defs <- facts
         let tactic = closeGoal { looping, inner } defs
         pure
           { endings
+          , partial: Nothing
           , equation: []
           , lines: { text: start "theorem" <> "ps_any% " <> statement <> " := by", loc: Just loc }
               : map (\s -> { text: "  " <> (if s.closes then s.text <> tactic else s.text), loc: Just loc { pos = s.pos } }) steps
@@ -544,9 +559,11 @@ declareBind group loc signature expr = do
     core <- if null sig.extra then pure "" else typeText (Array.foldr (fn <<< _.type_) sig.result sig.extra)
     let body = if null sig.extra then inner else "((" <> inner <> " : " <> core <> ") " <> joinWith " " (map (quote <<< _.name) sig.extra) <> ")"
     modify_ _ { remember = before }
-    endings <- traverse ending guesses
+    lemmas <- if null guesses then pure [] else shrinks
+    endings <- traverse (ending group lemmas) guesses
+    some <- if null group then pure Nothing else inhabitant 4 [] sig.result
     use (globalName loc.name)
-    when (not (null guesses)) (modify_ \st -> st { looping = Set.insert (globalName loc.name) st.looping })
+    when (not (null group) && not (isStructural group sig.params sig.body)) (modify_ \st -> st { looping = Set.insert (globalName loc.name) st.looping })
     -- Lean's automation can't rewrite a match that records what it looked at.
     let
       recorded = not (null guesses) && String.contains (Pattern witness) body
@@ -570,6 +587,7 @@ declareBind group loc signature expr = do
     when (isJust simpler) (modify_ _ { uses = Set.insert self outer })
     pure
       { endings
+      , partial: some <#> \v -> [ line ("instance " <> self <> ".«$some»" <> sig.types <> " : _root_.Nonempty " <> result <> " := ⟨" <> v <> "⟩") ]
       , lines: [ { text: start "def" <> result <> " := ps_any% " <> body, loc: Just loc } ]
       , equation:
           case simpler of
@@ -603,24 +621,37 @@ witness = "LIT_seen"
 forget :: String -> String
 forget = Regex.replace (unsafeRegex (witness <> "[0-9]+ : ") Regex.global) ""
 
--- | What gets smaller, and how to prove it.
-ending :: Measure -> M String
-ending measure = do
+-- | What gets smaller, and how to prove it. The lemmas say that some functions
+-- | don't return more than they are given.
+ending :: Array QName -> Array String -> Measure -> M Ending
+ending group lemmas measure = do
   amount <- case measure of
-    Down x Nothing _ -> pure (quote x <> ".toUInt32.toNat")
-    Down x (Just bound) extra -> (\b -> "(" <> quote x <> " - " <> b <> plus extra <> ").toUInt32.toNat") <$> expression bound
-    Up x bound extra -> (\b -> "(" <> b <> " - " <> quote x <> plus extra <> ").toUInt32.toNat") <$> expression bound
-    Size x -> pure (quote x <> ".toInt.natAbs")
-    Length x -> pure ("(_root_.List.length " <> quote x <> ")")
-  defs <- facts
+    Down x Nothing _ -> pure (Just (quote x <> ".toUInt32.toNat"))
+    Down x (Just bound) extra -> (\b -> Just ("(" <> quote x <> " - " <> b <> plus extra <> ").toUInt32.toNat")) <$> expression bound
+    Up x bound extra -> (\b -> Just ("(" <> b <> " - " <> quote x <> plus extra <> ").toUInt32.toNat")) <$> expression bound
+    Size x -> pure (Just (quote x <> ".toInt.natAbs"))
+    Length x -> pure (Just ("(_root_.List.length " <> quote x <> ")"))
+    Total xs -> pure (Just (joinWith " + " (map (\x -> "_root_.SizeOf.sizeOf " <> quote x) xs)))
+    Auto -> pure Nothing
+  -- The others in the group don't exist yet.
+  defs <- filter (\d -> not (any (\n -> isJust (stripPrefix (Pattern (globalName n)) d)) group)) <$> facts
   looping <- gets _.looping
   let
     -- The simplifier could unfold these forever.
     simple = filter (not <<< isLooping looping) defs
-    list names = " [" <> joinWith ", " ([ root <> "model.toUInt32_lt" ] <> defs <> names) <> "]"
+    list names = " [" <> joinWith ", " ([ root <> "model.toUInt32_lt", "_root_.List.length_filter_le" ] <> lemmas <> defs <> names) <> "]"
     known = list (helpers defs)
+    -- A lemma about a loop needs its call to stay as it is.
+    lemma = case measure of
+      _ | null lemmas -> ""
+      _ -> "(simp_all +zetaDelta only []; grind [" <> joinWith ", " lemmas <> "]) | grind [" <> joinWith ", " lemmas <> "] | "
   pure
-    ( "termination_by " <> amount <> " decreasing_by all_goals (first | decreasing_tactic | grind" <> known
+    { measured: isJust amount
+    , text: maybe "" (\a -> "termination_by " <> a <> " ") amount
+        <> "decreasing_by all_goals (first | decreasing_tactic | "
+        <> lemma
+        <> "grind"
+        <> known
         <> " | exact "
         <> root
         <> "model.step _ _ (by grind"
@@ -634,13 +665,67 @@ ending measure = do
         <> "; done) | (simp_all; grind"
         <> known
         <> byCases simple
-        <> "))"
-    )
+        <> ") | fail \"fail to show termination\")"
+    }
   where
   byCases defs = case measure of
-    Length x -> ") | (cases " <> quote x <> " <;> simp_all [" <> joinWith ", " defs <> "]; done"
+    Length x -> ") | (cases " <> quote x <> " <;> simp_all [" <> joinWith ", " defs <> "]; done) | (cases " <> quote x <> " <;> simp_all [" <> joinWith ", " defs <> "] <;> grind [_root_.List.length_filter_le]"
     _ -> ""
   plus extra = if extra == 0 then "" else " + " <> show extra
+
+-- | Looks for lemmas like `size (filter f xs) <= size xs`, for recursion on what a
+-- | function returns. Lean proves them, or they are left out. Returns the lemmas,
+-- | and what they and a proof about sizes need.
+shrinking :: QName -> M (Array String)
+shrinking name = do
+  s <- get
+  case Map.lookup name s.shrinking of
+    Just found -> pure found
+    Nothing -> do
+      found <- case lookupSig name s.env of
+        Just sig | not (isJust (foreignModel name)), Map.member name s.env.groups -> attempt (splitArrows sig.type_)
+        _ -> pure []
+      modify_ _ { shrinking = Map.insert name found s.shrinking }
+      pure found
+  where
+  attempt { vars, args, result } = do
+    env <- gets _.env
+    let
+      { head } = typeSpine result
+      sized = case head of
+        TCon n@(QName home _) | home /= "Prim", isNothing (foreignType n), Just decl <- dataDecl env n, not decl.newtype_ ->
+          map (\c -> ctorName (QName home c.name) (shortName n) <> ".sizeOf_spec") decl.ctors
+        _ -> []
+      names = mapWithIndex (\i _ -> "x" <> show i) args
+      same = filter (\(Tuple _ t) -> t == result) (zip names args)
+    if null sized || null same then pure []
+    else do
+      types <- typeBinders "{" "}" vars [ Array.foldr fn result args ]
+      values <- for (zip names args) \(Tuple x t) -> (\text -> " (" <> x <> " : " <> text <> ")") <$> typeText t
+      status <- gets _.status
+      equations <- gets _.equations
+      let
+        uses = case Map.lookup (ValueNode name) status of
+          Just (Done defs) -> Array.fromFoldable defs
+          _ -> []
+        known = concatMap (\d -> fromMaybe [ d ] (Map.lookup d equations)) uses
+        call = "(" <> joinWith " " (globalName name : names) <> ")"
+        list = " [" <> joinWith ", " (known <> sized) <> "]"
+      lemmas <- for same \(Tuple x _) -> do
+        let
+          self = globalName name <> ".«$" <> x <> "»"
+          others = filter (_ /= x) names
+          general = if null others then "" else " generalizing " <> joinWith " " others
+        emit
+          [ plain "ps_known"
+          , plain ("theorem " <> self <> types <> joinWith "" values <> " : _root_.SizeOf.sizeOf " <> call <> " ≤ _root_.SizeOf.sizeOf " <> x <> " := by")
+          , plain ("  first | (induction " <> x <> general <> " <;> grind" <> list <> ") | (fun_induction " <> call <> " <;> grind" <> list <> ") | grind" <> list)
+          , plain "ps_else"
+          , plain ("theorem " <> self <> " : True := trivial")
+          , plain "ps_end"
+          ]
+        pure self
+      pure (lemmas <> sized)
 
 -- | A foreign function is taken to be some function of its type, and nothing more
 -- | is known about it. That is no assumption at all as long as one exists, so types
@@ -886,9 +971,7 @@ expression expr = do
       remember <- gets _.remember
       ss <- for (mapWithIndex Tuple scrutinees) \(Tuple i e) -> do
         text <- expression e
-        pure case e of
-          Local _ _ -> text
-          _ -> if remember then witness <> show i <> " : " <> text else text
+        pure if remember then witness <> show i <> " : " <> text else text
       caseOf ss alts
     Accessor _ label e -> (\x -> x <> "." <> quote label) <$> expression e
     Update _ e fields -> do
@@ -1097,6 +1180,11 @@ pattern fresh = case _ of
 
 -- Proofs
 
+mentionsLocal :: String -> Alt -> Boolean
+mentionsLocal x alt = elem x case alt.body of
+  Plain e -> freeLocals e
+  Guarded gs -> concatMap (\g -> freeLocals g.guard <> freeLocals g.expr) gs
+
 type Step = { text :: String, pos :: Pos, closes :: Boolean }
 
 proof :: Loc -> Expr -> M (Array Step)
@@ -1111,8 +1199,9 @@ proof loc = go ""
       Case _ scrutinees alts -> do
         ss <- for (mapWithIndex Tuple scrutinees) \(Tuple i s) -> do
           text <- expression s
+          -- Says what the variable is, when the proof goes on to use it by name.
           pure case s of
-            Local _ _ -> text
+            Local _ x | not (any (mentionsLocal x) alts) -> text
             _ -> "case" <> show i <> " : " <> text
         arms <- for alts \alt -> do
           { patterns, tests } <- patternsOf alt.binders

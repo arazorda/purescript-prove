@@ -34,6 +34,8 @@ type Report =
   , failures :: Array Failure
   -- | Foreign functions nothing is known about, except that they are functions.
   , assumed :: Array QName
+  -- | Functions that weren't shown to finish.
+  , partial :: Array QName
   }
 
 type Message = { severity :: String, line :: Int, text :: String }
@@ -79,6 +81,7 @@ judge theorems output stdout = do
     { proved: mapMaybe (\v -> if v.sound && not (elem v.loc.name blamed) then Just v.loc.name else Nothing) verdicts
     , failures: map (\r -> { loc: r.loc, message: r.reason }) output.rejected <> firstPerTheorem (map (\f -> f { message = explain f.message }) (causes located)) <> unproved
     , assumed: output.assumed
+    , partial: nubEq (mapMaybe (\m -> if m.text == "ps_partial" then _.name <$> locOf m.line else Nothing) messages)
     }
   else Left ("Lean rejected the translation. This is a bug in purs-prove:\n" <> joinWith "\n" (map _.text stray))
   where
@@ -118,6 +121,7 @@ explain :: String -> String
 explain text
   | String.contains (Pattern "fail to show termination") text || String.contains (Pattern "failed to prove termination") text || String.contains (Pattern "`grind` has failed") text =
       "can't see that this recursion ends: some call isn't on a smaller part of an argument"
+  | String.contains (Pattern "to be monotone in its recursive calls") text = explain "fail to show termination"
   | String.contains (Pattern "non positive occurrence") text = "a type that contains functions from itself isn't supported, because it can be used to loop forever"
   | String.contains (Pattern "deterministic) timeout") text = "gave up: the checker ran out of time on this step"
   | otherwise = tidy case String.stripPrefix (Pattern "unsolved goals\n") text of
@@ -137,9 +141,9 @@ render report = joinWith "\n" (map (\n -> "PROVED  " <> showQName n) report.prov
   where
   failed = nubEq (map _.loc.name report.failures)
   place pos = if pos == noPos then "" else ":" <> show pos.line <> ":" <> show pos.column
-  trusted
-    | null report.assumed = []
-    | otherwise = [ "", "Taken to be pure functions, because they are foreign: " <> joinWith ", " (map showQName report.assumed) ]
+  trusted = listed "Taken to be pure functions, because they are foreign: " report.assumed
+    <> listed "May run forever for some arguments, and the proofs only cover the others: " report.partial
+  listed what names = if null names then [] else [ "", what <> joinWith ", " (map showQName names) ]
   detail f =
     [ "", f.loc.path <> place f.loc.pos <> "  " <> showQName f.loc.name ]
       <> map ("    " <> _) (String.split (Pattern "\n") f.message)
