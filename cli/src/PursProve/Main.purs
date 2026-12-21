@@ -7,8 +7,9 @@ import Data.Argonaut.Decode (JsonDecodeError, decodeJson, printJsonDecodeError)
 import Data.Argonaut.Decode.Parser (parseJson)
 import Data.Array (concat, concatMap, elem, filter, filterA, null, uncons)
 import Data.Array as Array
-import Data.Either (Either(..))
+import Data.Either (Either(..), either)
 import Data.Foldable (foldl, for_)
+import Data.Int as Int
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
@@ -25,32 +26,39 @@ import Node.FS.Stats (modifiedTime)
 import Node.FS.Sync (exists, mkdir', readTextFile, readdir, stat, writeTextFile)
 import Node.Path as Path
 import Node.Process as Process
-import PursProve.Check (judge, program, render, succeeded)
+import PursProve.Check (Report, judge, nothing, program, render, succeeded)
 import PursProve.CoreFn (Module, decodeModule)
 import PursProve.Docs (Docs, decodeDocs, openPrefix)
 import PursProve.Env (Loaded, mkEnv, reachableModules)
+import PursProve.Explore (checksIn, explore, usesChecks)
 import PursProve.Open (openCopy)
 import PursProve.Run (packageRoot, run)
-import PursProve.Translate (theoremsIn, translate)
+import PursProve.Translate (Loc, theoremsIn, translate)
 
 type Options =
   { build :: Boolean
   , output :: String
   , package :: Maybe String
   , modules :: Array String
+  , orders :: Int
   }
+
+-- | The modules to look at, and which of them have theorems and checks.
+type Project = { modules :: Loaded, roots :: Array String, checked :: Array String }
 
 usage :: String
 usage = joinWith "\n"
   [ "Usage: purs-prove [options] [MODULE...]"
   , ""
-  , "Compiles the project and checks every theorem in it, or only those in"
-  , "the given modules. Exits with 1 if any theorem isn't proved."
+  , "Compiles the project, proves every theorem in it, and runs every check of a"
+  , "concurrent program, or only those in the given modules. Exits with 1 if any"
+  , "of them fails."
   , ""
   , "  -p, --package NAME  The spago package to build"
   , "  --output DIR        Where compiled modules go (default: .purs-prove/output)"
   , "  --no-build          Check what is in the output folder. It must have been compiled"
-  , "                      with `--codegen corefn,docs`"
+  , "                      with `--codegen corefn,docs,js`"
+  , "  --orders N          How many orders to try for each check (default: 100000)"
   , "  -h, --help          Show this text"
   ]
 
@@ -59,7 +67,7 @@ main = do
   args <- Array.drop 2 <$> Process.argv
   if elem "--help" args || elem "-h" args then log usage
   else do
-    result <- try case parse { build: true, output: ".purs-prove/output", package: Nothing, modules: [] } args of
+    result <- try case parse { build: true, output: ".purs-prove/output", package: Nothing, modules: [], orders: 100000 } args of
       Left problem -> throw (problem <> "\n\n" <> usage)
       Right options -> check options
     case result of
@@ -71,12 +79,17 @@ parse options args = case uncons args of
   Nothing -> Right options
   Just { head: "--no-build", tail } -> parse options { build = false } tail
   Just { head: "--output", tail } -> value tail \v -> options { output = v }
+  Just { head: "--orders", tail } | Just { head: n, tail: rest } <- uncons tail, Just orders <- positive n -> parse options { orders = orders } rest
+  Just { head: "--orders" } -> Left "--orders needs a number above zero"
   Just { head: "-p", tail } -> value tail \v -> options { package = Just v }
   Just { head: "--package", tail } -> value tail \v -> options { package = Just v }
   Just { head, tail }
     | String.take 1 head == "-" -> Left ("Unknown option " <> head)
     | otherwise -> parse options { modules = Array.snoc options.modules head } tail
   where
+  positive text = case Int.fromString text of
+    Just n | n > 0 -> Just n
+    _ -> Nothing
   value rest set = case uncons rest of
     Just { head, tail } -> parse (set head) tail
     Nothing -> Left "An option is missing its value"
@@ -90,24 +103,29 @@ check options = do
     Just gs -> openUp options gs first
     Nothing -> pure first
   let
-    chosen = Array.fromFoldable (Map.values loaded.modules) # filter \m ->
-      if null options.modules then elem m.core.name loaded.roots else elem m.core.name options.modules
-    theorems = concatMap theoremsIn chosen
+    chosen roots = Array.fromFoldable (Map.values loaded.modules) # filter \m ->
+      if null options.modules then elem m.core.name roots else elem m.core.name options.modules
+    theorems = concatMap theoremsIn (chosen loaded.roots)
+    checks = concatMap checksIn (chosen loaded.checked)
   for_ (filter (\m -> not (Map.member m loaded.modules)) options.modules) \m ->
     throw ("There is no module " <> m)
-  if null theorems then throw "No theorems found"
-  else do
-    let output = translate loaded.modules theorems
-    let folder = workFolder options
-    makeFolder folder
-    let file = Path.concat [ folder, "Proofs.lean" ]
-    writeTextFile UTF8 file (program theorems output)
-    stdout <- runLean file
-    case judge theorems output stdout of
-      Left problem -> throw problem
-      Right report -> do
-        log (render report)
-        pure (succeeded report)
+  when (null theorems && null checks) (throw "No theorems or checks found")
+  report <- if null theorems then pure nothing else prove options loaded.modules theorems
+  explored <-
+    if null checks then pure { checked: [], failures: [], timed: [] }
+    else explore { output: options.output, limit: options.orders } checks
+  log (render report explored)
+  pure (succeeded report explored)
+
+prove :: Options -> Loaded -> Array Loc -> Effect Report
+prove options modules theorems = do
+  let output = translate modules theorems
+  let folder = workFolder options
+  makeFolder folder
+  let file = Path.concat [ folder, "Proofs.lean" ]
+  writeTextFile UTF8 file (program theorems output)
+  stdout <- runLean file
+  either throw pure (judge theorems output stdout)
 
 sources :: Options -> Effect (Array String)
 sources options = do
@@ -134,11 +152,11 @@ compile options globs = do
   when (compiled.status /= 0) (throw ("The build failed\n" <> compiled.stdout <> compiled.stderr))
 
 compiler :: Options -> Array String -> Effect { status :: Int, stdout :: String, stderr :: String }
-compiler options globs = run "purs" ([ "compile", "--codegen", "corefn,docs", "--output", options.output ] <> globs)
+compiler options globs = run "purs" ([ "compile", "--codegen", "corefn,docs,js", "--output", options.output ] <> globs)
 
 -- | Reads the types of private definitions too, in the modules the theorems depend
 -- | on. Types can lead to more modules, so this repeats until there are no new ones.
-openUp :: Options -> Array String -> { modules :: Loaded, roots :: Array String } -> Effect { modules :: Loaded, roots :: Array String }
+openUp :: Options -> Array String -> Project -> Effect Project
 openUp options globs first = go [] first
   where
   folder = Path.concat [ workFolder options, "open" ]
@@ -195,8 +213,9 @@ runLean file = do
   when (result.stdout == "") (throw ("Lean didn't run\n" <> result.stderr))
   pure result.stdout
 
--- | Reads the modules that use the Proof library, and everything they import.
-load :: Options -> Effect { modules :: Loaded, roots :: Array String }
+-- | Reads the modules that have theorems, and everything they import. Checks run as
+-- | they are, so what those import doesn't matter.
+load :: Options -> Effect Project
 load options = do
   present <- exists options.output
   unless present (throw ("There is no " <> options.output <> " folder"))
@@ -208,6 +227,7 @@ load options = do
   let
     byName = Map.fromFoldable (map (\c -> Tuple c.name c) current)
     roots = map _.name (filter (\c -> elem "Proof" c.imports) current)
+    checked = map _.name (filter usesChecks current)
     reach seen todo = case uncons todo of
       Nothing -> seen
       Just { head, tail }
@@ -215,10 +235,10 @@ load options = do
         | otherwise -> case Map.lookup head byName of
             Just c -> reach (Map.insert head c seen) (concat [ c.imports, tail ])
             Nothing -> reach seen tail
-  modules <- for (reach Map.empty (options.modules <> roots)) \core -> do
+  modules <- for (Map.union (reach Map.empty (options.modules <> roots)) (Map.filterKeys (flip elem checked) byName)) \core -> do
     docs <- readDocs core.name
     pure { core, docs }
-  pure { modules, roots }
+  pure { modules, roots, checked }
   where
   readCore :: String -> Effect Module
   readCore name = readJson decodeModule (Path.concat [ options.output, name, "corefn.json" ])

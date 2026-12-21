@@ -39,13 +39,20 @@ main = do
       , { name: "the model of Int agrees with JavaScript", command: int.command, problems: int.problems }
       , { name: "the other models agree with JavaScript on random inputs"
         , command: { program: "node", args: [ "--no-warnings", "cli/test/models.mjs" ] }
-        , problems: \r -> filter (_ /= "") (String.split (String.Pattern "\n") (r.stdout <> r.stderr))
+        , problems: outputLines
+        }
+      , { name: "checks try every order that can happen"
+        , command: { program: "node", args: [ "cli/test/orders.mjs" ] }
+        , problems: outputLines
         }
       ]
   facts <- report "what is proved about the examples is true in JavaScript" factsHold
   runAll (map _.command slow) \results -> do
     oks <- for (Array.zip slow results) \(Tuple test r) -> report test.name (test.problems r)
     unless (facts && all identity oks) (Process.exit' 1)
+
+outputLines :: Result -> Array String
+outputLines r = filter (_ /= "") (String.split (String.Pattern "\n") (r.stdout <> r.stderr)) <> (if r.status == 0 then [] else [ "exit status " <> show r.status ])
 
 report :: String -> Array String -> Effect Boolean
 report name problems = do
@@ -56,22 +63,23 @@ report name problems = do
 prove :: String -> Command
 prove package = { program: "node", args: [ "bin/purs-prove.js", "-p", package, "--output", ".purs-prove/test-" <> package ] }
 
-type Verdict = { status :: Int, proved :: Array String, failed :: Array String, text :: String }
+type Verdict = { status :: Int, proved :: Array String, checked :: Array String, failed :: Array String, text :: String }
 
 verdict :: Result -> Verdict
-verdict r = { status: r.status, proved: named "PROVED  ", failed: named "FAILED  ", text: r.stdout <> r.stderr }
+verdict r = { status: r.status, proved: named "PROVED  ", checked: named "CHECKED ", failed: named "FAILED  ", text: r.stdout <> r.stderr }
   where
   named prefix = mapMaybe (String.stripPrefix (String.Pattern prefix)) (String.split (String.Pattern "\n") r.stdout)
 
 examplesHold :: Verdict -> Array String
 examplesHold r =
-  if r.status == 0 && null r.failed && Array.length r.proved > 20 then []
+  if r.status == 0 && null r.failed && Array.length r.proved > 100 && Array.length r.checked > 3 then []
   else [ r.text ]
 
 bogusFails :: Verdict -> Array String
 bogusFails r =
   (if r.status == 1 then [] else [ "exit status " <> show r.status <> "\n" <> r.text ])
     <> map (_ <> " was proved") (r.proved \\ [ "Bogus.Private.visible", "Bogus.Conjured.vacuous", "Bogus.Loops.fromNever" ])
+    <> map (_ <> " passed") r.checked
     <> map (_ <> " wasn't reported") (modules \\ failedModules)
   where
   failedModules = nub (map (fromMaybe "" <<< flip Array.index 1 <<< String.split (String.Pattern ".")) r.failed)
@@ -96,6 +104,7 @@ bogusFails r =
     , "LostElement"
     , "Numbers"
     , "Private"
+    , "Races"
     , "Records"
     , "SelfReference"
     , "Strings"

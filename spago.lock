@@ -10,21 +10,42 @@
           "dependencies": []
         }
       },
+      "prove-aff": {
+        "path": "aff",
+        "core": {
+          "dependencies": [
+            "aff",
+            "effect",
+            "either",
+            "exceptions",
+            "prelude"
+          ]
+        },
+        "test": {
+          "dependencies": []
+        }
+      },
       "prove-bogus": {
         "path": "bogus",
         "core": {
           "dependencies": [
             "aff",
             "arrays",
+            "avar",
             "console",
+            "control",
             "effect",
             "either",
             "exceptions",
+            "foldable-traversable",
             "integers",
             "lists",
             "maybe",
+            "parallel",
             "prelude",
             "prove",
+            "prove-aff",
+            "refs",
             "strings",
             "transformers",
             "unsafe-coerce"
@@ -48,6 +69,7 @@
             "exceptions",
             "foldable-traversable",
             "foreign-object",
+            "integers",
             "maybe",
             "node-fs",
             "node-path",
@@ -72,14 +94,20 @@
           "dependencies": [
             "aff",
             "arrays",
+            "avar",
             "console",
+            "control",
             "effect",
             "either",
             "exceptions",
+            "foldable-traversable",
             "lists",
             "maybe",
+            "parallel",
             "prelude",
             "prove",
+            "prove-aff",
+            "refs",
             "strings",
             "tailrec",
             "transformers",
@@ -772,6 +800,20 @@
         "tuples",
         "unfoldable",
         "unsafe-coerce"
+      ]
+    },
+    "avar": {
+      "type": "registry",
+      "version": "5.0.1",
+      "integrity": "sha256-8V4SxF4TIWZ9Ik1P4lPzIRUAZeFBe8w5WA2VcCEKsIk=",
+      "dependencies": [
+        "aff",
+        "effect",
+        "either",
+        "exceptions",
+        "functions",
+        "maybe",
+        "prelude"
       ]
     },
     "bifunctors": {

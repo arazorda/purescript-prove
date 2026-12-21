@@ -1,8 +1,10 @@
--- | Turns Lean's verdict into one line per theorem and errors at PureScript positions.
+-- | Turns Lean's verdict into one line per theorem and errors at PureScript positions,
+-- | together with what the checks found.
 module PursProve.Check
   ( Failure
   , Report
   , judge
+  , nothing
   , program
   , render
   , succeeded
@@ -24,6 +26,7 @@ import Data.String.Regex.Flags (global, noFlags)
 import Data.String.Regex.Unsafe (unsafeRegex)
 import Data.Traversable (traverse)
 import PursProve.CoreFn (QName(..), noPos, showQName)
+import PursProve.Explore (Explored)
 import PursProve.Lean (header, quote, root)
 import PursProve.Translate (Loc, Output)
 
@@ -40,8 +43,12 @@ type Report =
 
 type Message = { severity :: String, line :: Int, text :: String }
 
-succeeded :: Report -> Boolean
-succeeded report = null report.failures
+succeeded :: Report -> Explored -> Boolean
+succeeded report explored = null report.failures && null explored.failures
+
+-- | When there are no theorems.
+nothing :: Report
+nothing = { proved: [], failures: [], assumed: [], partial: [] }
 
 -- | The theorems Lean is asked about, in the order it is asked.
 accepted :: Array Loc -> Output -> Array Loc
@@ -136,13 +143,21 @@ tidy =
     <<< Regex.replace (unsafeRegex "\\b(?!Int32\\.|UInt16\\.)(?:[A-Z][A-Za-z0-9_']*\\.)+(?=[A-Za-z_«])" global) ""
     <<< Regex.replace (unsafeRegex "«PS-»\\.(?:(?:«[^»]*»|[A-Za-z0-9_']+)\\.)*(«[^»]*»|[A-Za-z0-9_'✝]+)" global) "$1"
 
-render :: Report -> String
-render report = joinWith "\n" (map (\n -> "PROVED  " <> showQName n) report.proved <> map (\n -> "FAILED  " <> showQName n) failed <> concatMap detail report.failures <> trusted)
+render :: Report -> Explored -> String
+render report explored = joinWith "\n"
+  ( map (\n -> "PROVED  " <> showQName n) report.proved
+      <> map (\c -> "CHECKED " <> showQName c.name <> " (" <> show c.orders <> (if c.orders == 1 then " order)" else " orders)")) explored.checked
+      <> map (\n -> "FAILED  " <> showQName n) failed
+      <> concatMap detail failures
+      <> trusted
+  )
   where
-  failed = nubEq (map _.loc.name report.failures)
+  failures = report.failures <> explored.failures
+  failed = nubEq (map _.loc.name failures)
   place pos = if pos == noPos then "" else ":" <> show pos.line <> ":" <> show pos.column
   trusted = listed "Taken to be pure functions, because they are foreign: " report.assumed
     <> listed "May run forever for some arguments, and the proofs only cover the others: " report.partial
+    <> listed "Look at the time, and were only checked with the earliest time each step can have: " explored.timed
   listed what names = if null names then [] else [ "", what <> joinWith ", " (map showQName names) ]
   detail f =
     [ "", f.loc.path <> place f.loc.pos <> "  " <> showQName f.loc.name ]

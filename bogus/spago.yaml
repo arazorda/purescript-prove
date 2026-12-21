@@ -3,16 +3,22 @@ package:
   description: Theorems the checker must reject
   dependencies:
     - aff
+    - avar
     - arrays
     - console
+    - control
     - effect
     - either
     - exceptions
     - integers
     - lists
+    - foldable-traversable
     - maybe
     - prelude
+    - parallel
     - prove
+    - prove-aff
+    - refs
     - strings
     - transformers
     - unsafe-coerce

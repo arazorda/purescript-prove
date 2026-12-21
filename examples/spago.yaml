@@ -3,15 +3,21 @@ package:
   description: Theorems that hold, and the code they are about
   dependencies:
     - aff
+    - avar
     - arrays
     - console
+    - control
     - effect
     - either
     - exceptions
     - lists
+    - foldable-traversable
     - maybe
     - prelude
+    - parallel
     - prove
+    - prove-aff
+    - refs
     - strings
     - tailrec
     - transformers

@@ -1,0 +1,9 @@
+package:
+  name: prove-aff
+  description: Check concurrent Aff programs in every order their steps can happen in
+  dependencies:
+    - aff
+    - effect
+    - either
+    - exceptions
+    - prelude
