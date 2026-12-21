@@ -1,9 +1,14 @@
 package:
   name: prove-examples
-  description: Theorems that hold, and bogus ones the checker must reject
+  description: Theorems that hold, and the code they are about
   dependencies:
+    - arrays
+    - console
+    - effect
     - either
+    - lists
     - maybe
     - prelude
     - prove
+    - strings
     - tuples

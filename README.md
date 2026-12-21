@@ -73,11 +73,21 @@ every value of them.
 | `case x of ...` | One proof per case |
 
 A theorem that uses itself on a smaller part of an argument is a proof by induction.
+An `Int` that counts towards a bound also gets smaller:
+
+```purescript
+evensIsIdentity :: Int -> Theorem
+evensIsIdentity n = theorem (evens n === n) case n == 0 of
+  true -> qed
+  false -> by [ evensIsIdentity (n - 1) ]
+```
 
 - **Keep theorems in their own modules** (`Order.Proofs` for `Order`). Your app never
   imports them, so they stay out of the bundle.
-- **Export what your proofs reach**, including constructors. The compiler doesn't
-  say what type a private function has.
+- **To prove something about a local loop, copy the loop.** A theorem can't name the `go`
+  inside `reverse`. Write the same loop in the proof module, show that `reverse` equals
+  it with `qed`, and prove the rest about the copy. If they ever differ, that `qed` fails.
+  See [Loops.Proofs](examples/src/Loops/Proofs.purs).
 - **A law can be too weak.** An `append` that drops elements is still associative.
 
 See [examples](examples/src) for more, and [bogus](bogus/src/Bogus) for what gets
@@ -85,32 +95,52 @@ rejected.
 
 ## What works
 
-Data types, newtypes, closed records, pattern matching with guards, recursion, mutual
-recursion, type classes and their instances, `Int`, `Boolean`, `String`, `Char`, array
-literals, and library code such as `Maybe`, `Either` and `Tuple`.
+- Data types, newtypes, records (open ones too), and types defined in terms of each other
+- Pattern matching with guards, type classes and their instances
+- Recursion, also between functions, in local functions, and on an `Int`
+- Private functions and types, without exporting them
+- `Int`, `Number`, `Boolean`, `String`, `Char` and `Array`
+- Library code, checked from its own source: `Maybe`, `Either`, `Tuple`, `Data.List`,
+  `Data.Map`, `State`, `Reader`, `Writer`, `Except`
+- `Effect` and `Aff` programs, and functions written in JavaScript
 
-`Int` behaves as it does in JavaScript: it wraps at 32 bits, so `n + 1 > n` is
-rejected.
+`Int` and `Number` behave as they do in JavaScript. `n + 1 > n` is rejected because `Int`
+wraps at 32 bits, and `x == x` is rejected for a `Number` because of `NaN`.
 
-These aren't supported yet. A theorem that reaches one fails and says why:
+Nothing is known about a function written in JavaScript, except that it returns the same
+result for the same arguments. The checker lists the ones it took that on trust for:
 
-- `Number`, `Effect`, `Aff`, and foreign functions outside Prelude's basics
-- local recursive functions (`go` in a `where`), and private functions. Much of
-  `Data.List` uses these
-- functions over open records, and mutually recursive data types
-- recursion that counts an `Int` down
+```
+Taken to be pure functions, because they are foreign: Effect.Console.log, Programs.checksum
+```
+
+About an `Effect`, you can prove which effects run and in what order, but not what they do.
+About an `Aff`, you can prove little, because its operations are all JavaScript.
+
+## What doesn't
+
+A theorem that reaches one of these fails and says why:
+
+- Recursion that can't be seen to end. In the libraries, that's `sort`, `nubBy` and
+  `range` for `List`
+- Types that contain functions from themselves, such as `newtype F = F (F -> Int)`
+- `unsafeCoerce`, and other foreign functions that promise a value of any type
+
+Laws about `Data.Array.sort` and most of `Data.String` usually can't be proved, because
+those are JavaScript.
 
 ## What you trust
 
 - The translation, in [cli/src/PursProve](cli/src/PursProve), and its models of
   Prelude's foreign functions, in [Lean.purs](cli/src/PursProve/Lean.purs)
+- That foreign functions have the type they claim, and are pure unless they are effects
 - The PureScript compiler, and Lean's checker
 - That the program has enough stack and memory
 
 ## Development
 
 ```sh
-npm test        # examples pass, bogus theorems fail, and Lean's Int agrees with JavaScript
+npm test        # examples pass, bogus theorems fail, and Lean's results agree with JavaScript
 npm run prove   # check the examples
 npm run format
 ```

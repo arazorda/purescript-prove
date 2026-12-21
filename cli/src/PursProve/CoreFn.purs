@@ -24,6 +24,7 @@ import Data.Argonaut.Decode (JsonDecodeError(..), decodeJson, (.:), (.:?))
 import Data.Either (Either(..))
 import Data.Maybe (Maybe(..), maybe)
 import Data.Number.Format (fixed, toStringWith)
+import Data.Number.Format (toString) as Number
 import Data.String (joinWith)
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
@@ -45,6 +46,7 @@ noPos = { line: 0, column: 0 }
 
 data Literal a
   = IntLit String
+  | NumberLit String
   | BoolLit Boolean
   | StringLit String
   | CharLit String
@@ -52,12 +54,16 @@ data Literal a
   | RecordLit (Array (Tuple String a))
   | OtherLit String
 
+derive instance Eq a => Eq (Literal a)
+
 data Binder
   = NullBinder
   | VarBinder String
   | NamedBinder String Binder
   | LitBinder (Literal Binder)
   | CtorBinder QName String (Array Binder)
+
+derive instance Eq Binder
 
 data Expr
   = Local Pos String
@@ -73,11 +79,15 @@ data Expr
   -- | Type name and constructor name.
   | Constructor Pos String String
 
+derive instance Eq Expr
+
 type Alt = { binders :: Array Binder, body :: Body }
 
 data Body
   = Plain Expr
   | Guarded (Array { guard :: Expr, expr :: Expr })
+
+derive instance Eq Body
 
 type Bind = { name :: String, pos :: Pos, expr :: Expr }
 
@@ -179,7 +189,7 @@ decodeLiteral item json = do
     "StringLiteral" -> pure (maybe (OtherLit "a String that isn't valid Unicode") StringLit (toString value))
     "ArrayLiteral" -> ArrayLit <$> (traverse item =<< decodeJson value)
     "ObjectLiteral" -> RecordLit <$> (traverse (decodeField item) =<< decodeJson value)
-    "NumberLiteral" -> pure (OtherLit "Number")
+    "NumberLiteral" -> NumberLit <<< Number.toString <$> decodeJson value
     _ -> pure (OtherLit kind)
 
 decodeField :: forall a. Decode a -> Decode (Tuple String a)

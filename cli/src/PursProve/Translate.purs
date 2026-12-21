@@ -5,7 +5,6 @@
 module PursProve.Translate
   ( Line
   , Loc
-  , Loaded
   , Output
   , theoremsIn
   , translate
@@ -21,22 +20,28 @@ import Data.Array (any, concat, concatMap, elem, filter, length, mapMaybe, mapWi
 import Data.Array as Array
 import Data.Either (Either(..))
 import Data.Enum (fromEnum)
-import Data.Foldable (foldl, for_, lookup)
+import Data.Foldable (foldl, for_, lookup, traverse_)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Set (Set)
 import Data.Set as Set
-import Data.String (joinWith)
+import Data.String (Pattern(..), joinWith, stripPrefix)
 import Data.String as String
 import Data.String.CodeUnits as CodeUnits
-import Data.Traversable (for, traverse)
+import Data.String.Regex (replace) as Regex
+import Data.String.Regex.Flags (global) as Regex
+import Data.String.Regex.Unsafe (unsafeRegex)
+import Data.Traversable (for, sequence, traverse)
 import Data.Tuple (Tuple(..), fst, snd)
-import PursProve.CoreFn (Alt, Bind, Binder(..), Body(..), Expr(..), Group, Literal(..), Module, Pos, QName(..), exprPos, noPos, showQName)
-import PursProve.Docs (ClassUse, Docs, InstanceDecl, Ty(..), instanceAt)
-import PursProve.Lean (foreignModel, foreignType, helpers, modelsIn, quote, root, shortcut, stringLit)
-
-type Loaded = Map String { core :: Module, docs :: Docs }
+import PursProve.CoreFn (Alt, Bind, Binder(..), Body(..), Expr(..), Literal(..), Module, Pos, QName(..), exprPos, noPos, showQName)
+import PursProve.Docs (DataDecl, Docs, Ty(..))
+import PursProve.Elaborate (Definition, closeRows, elaborate)
+import PursProve.Env (Env, Loaded, Sig, classFields, constructorOf, dataDecl, fn, foralls, lookupIn, lookupSig, mkEnv, normalType, splitArrows, substType, typeGroup, typeSpine)
+import PursProve.Expr (abstract, applyTo, beta, globals, mentions, rewrite, rewriteOnce, settle, spine, substitute)
+import PursProve.Known (known)
+import PursProve.Lean (foreignModel, foreignType, foreignValue, helpers, laws, modelsIn, quote, root, shortcut, stringLit)
+import PursProve.Measure (Measure(..), Param, measures)
 
 -- | Where a line of Lean came from, to report its errors there.
 type Loc = { path :: String, pos :: Pos, name :: QName }
@@ -46,6 +51,8 @@ type Line = { text :: String, loc :: Maybe Loc }
 type Output =
   { lines :: Array Line
   , rejected :: Array { loc :: Loc, reason :: String }
+  -- | Foreign functions that theorems rely on, but nothing is known about.
+  , assumed :: Array QName
   }
 
 data Node
@@ -69,68 +76,41 @@ type St =
   , lines :: Array Line
   , uses :: Set String
   , types :: Array Node
+  , assumed :: Array QName
+  -- | Definitions that Lean's simplifier could unfold forever.
+  , looping :: Set String
+  -- | Definitions with equations to use in place of their own.
+  , equations :: Map String (Array String)
+  -- | Functions that were local, so that a proof can't be about them directly.
+  , inner :: Set String
+  -- | Whether matches record what they looked at, for proofs that a recursion ends.
+  , remember :: Boolean
   }
 
 type M = ExceptT String (State St)
 
-type Env =
-  { modules :: Loaded
-  , groups :: Map QName Group
-  , members :: Map QName QName
-  }
-
-type Sig = { type_ :: Ty, instance_ :: Maybe InstanceDecl }
-
 theoremName :: QName
 theoremName = QName "Proof" "Theorem"
 
-mkEnv :: Loaded -> Env
-mkEnv modules =
-  { modules
-  , groups: Map.fromFoldable do
-      m <- entries
-      group <- m.core.groups
-      item <- group.binds
-      pure (Tuple (QName m.core.name item.name) group)
-  , members: Map.fromFoldable do
-      m <- entries
-      Tuple class_ decl <- Map.toUnfoldable m.docs.classes
-      member <- decl.members
-      pure (Tuple (QName m.core.name member.name) (QName m.core.name class_))
-  }
-  where
-  entries = Array.fromFoldable (Map.values modules)
-
-lookupIn :: forall a. (Docs -> Map String a) -> QName -> Env -> Maybe a
-lookupIn table (QName home name) env = Map.lookup home env.modules >>= \m -> Map.lookup name (table m.docs)
-
-lookupSig :: QName -> Env -> Maybe Sig
-lookupSig name env = case lookupIn _.values name env of
-  Just t -> Just { type_: t, instance_: Nothing }
-  Nothing -> findInstance <#> \i ->
-    { type_: Array.foldr TConstrained i.head i.deps, instance_: Just i }
-  where
-  findInstance = case lookupIn _.instances name env of
-    Just i -> Just i
-    Nothing -> do
-      { binds } <- Map.lookup name env.groups
-      let QName home short = name
-      bound <- Array.find (\b -> b.name == short) binds
-      lookupIn _.instances (QName home (instanceAt bound.pos)) env
-
 -- Finding theorems
 
--- | Every theorem in a module, including private ones, which can't be checked.
+-- | Every theorem in a module.
 theoremsIn :: { core :: Module, docs :: Docs } -> Array Loc
-theoremsIn m = private <> exported
+theoremsIn m = untyped <> typed
   where
   binds = concatMap _.binds m.core.groups
   loc name pos = { path: m.core.path, pos, name: QName m.core.name name }
   posOf name = maybe noPos _.pos (Array.find (\b -> b.name == name) binds)
-  exported = do
+  typed = do
     Tuple name t <- Map.toUnfoldable m.docs.values
-    if (splitArrows t).result == TCon theoremName && m.core.name /= "Proof" then [ loc name (posOf name) ] else []
-  private = do
+    if endsInTheorem t && m.core.name /= "Proof" then [ loc name (posOf name) ] else []
+  endsInTheorem = case _ of
+    TForAll _ t -> endsInTheorem t
+    TConstrained _ t -> endsInTheorem t
+    TApp (TApp (TCon (QName "Prim" "Function")) _) t -> endsInTheorem t
+    t -> t == TCon theoremName
+  -- Nothing says what type these have, so they will fail, but not silently.
+  untyped = do
     item <- binds
     if not (Map.member item.name m.docs.values) && m.core.name /= "Proof" && mentions item.expr then [ loc item.name item.pos ] else []
   mentions = case _ of
@@ -143,6 +123,7 @@ theoremsIn m = private <> exported
 translate :: Loaded -> Array Loc -> Output
 translate modules theorems =
   { lines: final.lines
+  , assumed: final.assumed
   , rejected: mapMaybe
       ( \(Tuple loc result) -> case result of
           Left reason -> Just { loc, reason }
@@ -152,7 +133,7 @@ translate modules theorems =
   }
   where
   Tuple results final = runState (traverse (\t -> runExceptT (need (ValueNode t.name))) theorems)
-    { env: mkEnv modules, status: Map.empty, lines: [], uses: Set.empty, types: [] }
+    { env: mkEnv modules, status: Map.empty, lines: [], uses: Set.empty, types: [], assumed: [], looping: Set.empty, equations: Map.empty, inner: Set.empty, remember: false }
 
 -- Emitting declarations on demand
 
@@ -165,23 +146,25 @@ need node = do
   case Map.lookup node s.status of
     Just (Failed reason) -> throwError reason
     Just (Done defs) -> modify_ _ { uses = Set.union defs s.uses }
-    Just InProgress -> case node of
-      ValueNode _ -> pure unit
-      _ | Array.last s.types == Just node -> pure unit
-      _ -> throwError ("mutually recursive types aren't supported yet (" <> showNode node <> ")")
+    Just InProgress -> case node, Array.last s.types of
+      ValueNode _, _ -> pure unit
+      TypeNode name, Just (TypeNode current) | name == current || elem name (typeGroup s.env current) -> pure unit
+      _, _ -> throwError (showNode node <> " and a class or record refer to each other, which isn't supported")
     Nothing -> do
       let
         isType = case node of
           ValueNode _ -> false
           _ -> true
-      modify_ _ { uses = Set.empty, status = markAll s.env InProgress s.status, types = if isType then snoc s.types node else s.types }
+      -- Types that refer to each other are declared together, so finding one of them
+      -- again inside is fine.
+      modify_ _ { uses = Set.empty, remember = false, status = markAll s.env InProgress s.status, types = if isType then snoc s.types node else s.types }
       result <- lift (runExceptT (declare node))
       after <- get
       let
         status = case result of
           Left reason -> Failed reason
           Right _ -> Done after.uses
-      modify_ _ { status = markAll s.env status after.status, uses = Set.union s.uses after.uses, types = s.types }
+      modify_ _ { status = markAll s.env status after.status, uses = Set.union s.uses after.uses, types = s.types, remember = s.remember }
       case result of
         Left reason -> throwError reason
         Right _ -> pure unit
@@ -190,6 +173,7 @@ need node = do
   markAll env status old = case node of
     ValueNode name@(QName home _) | Just group <- Map.lookup name env.groups ->
       foldl (\m b -> Map.insert (ValueNode (QName home b.name)) status m) old group.binds
+    TypeNode name -> foldl (\m n -> Map.insert (TypeNode n) status m) (Map.insert node status old) (typeGroup env name)
     _ -> Map.insert node status old
 
 showNode :: Node -> String
@@ -205,7 +189,7 @@ declare = case _ of
   ClassNode name -> declareClass name
   RecordNode labels -> do
     for_ labels \l ->
-      when (String.contains (String.Pattern "»") l || String.contains (String.Pattern "\n") l)
+      when (String.contains (Pattern "»") l || String.contains (Pattern "\n") l)
         (throwError ("the record label " <> show l <> " isn't supported"))
     let params = mapWithIndex (\i _ -> "t" <> show i) labels
     emit
@@ -223,10 +207,13 @@ globalName :: QName -> String
 globalName (QName home name) = root <> dotted home <> "." <> quote name
 
 dotted :: String -> String
-dotted = joinWith "." <<< map quote <<< String.split (String.Pattern ".")
+dotted = joinWith "." <<< map quote <<< String.split (Pattern ".")
 
 ctorName :: QName -> String -> String
 ctorName (QName home ctor) typeName = globalName (QName home typeName) <> "." <> quote ctor
+
+shortName :: QName -> String
+shortName (QName _ name) = name
 
 -- | Types and values share one namespace in Lean, so `a` the type becomes `A`.
 typeVar :: String -> String
@@ -238,65 +225,30 @@ className (QName home name) = globalName (QName home (name <> "$Dict"))
 recordName :: Array String -> String
 recordName labels = root <> quote ("{" <> joinWith ", " labels <> "}")
 
-superField :: Int -> ClassUse -> String
-superField i { class_: QName _ name } = name <> show i
-
 -- Types
 
-splitArrows :: Ty -> { vars :: Array String, args :: Array (Either ClassUse Ty), result :: Ty }
-splitArrows = go { vars: [], args: [] }
-  where
-  go acc = case _ of
-    TForAll v t -> go acc { vars = snoc acc.vars v } t
-    TConstrained c t -> go acc { args = snoc acc.args (Left c) } t
-    TApp (TApp (TCon (QName "Prim" "Function")) a) b -> go acc { args = snoc acc.args (Right a) } b
-    result -> { vars: acc.vars, args: acc.args, result }
-
-typeSpine :: Ty -> { head :: Ty, args :: Array Ty }
-typeSpine = go []
-  where
-  go args = case _ of
-    TApp f a -> go (a : args) f
-    head -> { head, args }
-
-substType :: Map String Ty -> Ty -> Ty
-substType env = case _ of
-  TVar v -> fromMaybe (TVar v) (Map.lookup v env)
-  TApp f a -> TApp (substType env f) (substType env a)
-  TForAll v t -> TForAll v (substType (Map.delete v env) t)
-  TConstrained c t -> TConstrained c { args = map (substType env) c.args } (substType env t)
-  TRowCons l t r -> TRowCons l (substType env t) (substType env r)
-  t -> t
-
-typeVars :: Ty -> Array String
-typeVars = Array.nub <<< case _ of
-  TVar v -> [ v ]
-  TApp f a -> typeVars f <> typeVars a
-  TForAll v t -> filter (_ /= v) (typeVars t)
-  TConstrained c t -> concatMap typeVars c.args <> typeVars t
-  TRowCons _ t r -> typeVars t <> typeVars r
-  _ -> []
-
+-- | Expects a normal type.
 typeText :: Ty -> M String
 typeText t = do
   env <- gets _.env
   let { head, args } = typeSpine t
   case head, args of
     TCon (QName "Prim" "Function"), [ a, b ] -> (\x y -> "(" <> x <> " → " <> y <> ")") <$> typeText a <*> typeText b
+    TCon (QName "Prim" "Function"), [ a ] -> (\x -> "(fun B => " <> x <> " → B)") <$> typeText a
+    TCon (QName "Prim" "Function"), [] -> pure "(fun A B => A → B)"
     TCon (QName "Prim" "Record"), [ row ] -> do
-      fields <- closedRow env row
+      fields <- closedRow row
       let labels = map fst fields
       need (RecordNode labels)
       applied (recordName labels) <$> traverse (typeText <<< snd) fields
     TCon (QName "Proof" "Law"), [] -> pure "Prop"
     TCon (QName "Proof" name), _ -> throwError ("Proof." <> name <> " can only be used as the result of a theorem")
-    TCon name, _
-      | Just synonym <- lookupIn _.synonyms name env ->
-          if length args < length synonym.params then throwError ("the type synonym " <> showQName name <> " is partially applied")
-          else typeText (foldl TApp (substType (Map.fromFoldable (zip synonym.params args)) synonym.body) (Array.drop (length synonym.params) args))
-      -- The type of an instance.
-      | isJust (lookupIn _.classes name env) -> constraint { class_: name, args }
+    TCon name@(QName home short), _
       | Just model <- foreignType name -> applied model <$> traverse typeText args
+      | isJust (lookupIn _.classes name env) -> do
+          need (ClassNode name)
+          applied (className name) <$> traverse typeText args
+      | home == "Prim" || isJust (stripPrefix (Pattern "Prim.") home) -> throwError ("the compiler's built-in " <> short <> " isn't supported")
       | otherwise -> do
           need (TypeNode name)
           applied (globalName name) <$> traverse typeText args
@@ -305,30 +257,20 @@ typeText t = do
       kind <- kindOf v [ inner ]
       inner' <- typeText inner
       pure ("({" <> typeVar v <> " : " <> kind <> "} → " <> inner' <> ")")
-    TConstrained c inner, [] -> (\x y -> "(" <> x <> " → " <> y <> ")") <$> constraint c <*> typeText inner
-    TRowCons _ _ _, _ -> throwError "row types outside a record aren't supported"
+    TRowCons _ _ _, _ -> throwError "types that take a row aren't supported"
+    TRowEmpty, _ -> throwError "types that take a row aren't supported"
     TOther tag, _ -> throwError ("this kind of type isn't supported (" <> tag <> ")")
     _, _ -> throwError "this type isn't supported"
 
 applied :: String -> Array String -> String
 applied f args = if null args then f else "(" <> joinWith " " (f : args) <> ")"
 
-constraint :: ClassUse -> M String
-constraint c = case c.class_ of
-  QName "Prim" name -> throwError ("the " <> name <> " constraint isn't supported")
-  _ -> do
-    need (ClassNode c.class_)
-    applied (className c.class_) <$> traverse typeText c.args
-
-closedRow :: Env -> Ty -> M (Array (Tuple String Ty))
-closedRow env = map (Array.sortWith fst) <<< go
+closedRow :: Ty -> M (Array (Tuple String Ty))
+closedRow = map (Array.sortWith fst) <<< go
   where
   go = case _ of
     TRowEmpty -> pure []
     TRowCons label t rest -> (Tuple label t : _) <$> go rest
-    TVar _ -> throwError "functions over open records ({ a :: b | r }) aren't supported yet"
-    t | { head: TCon name, args } <- typeSpine t, Just synonym <- lookupIn _.synonyms name env, length args == length synonym.params ->
-      go (substType (Map.fromFoldable (zip synonym.params args)) synonym.body)
     _ -> throwError "this record type isn't supported"
 
 -- | The docs leave kinds out, so they are read off how the variable is used.
@@ -341,7 +283,6 @@ kindOf var types = do
 arities :: Env -> Array QName -> String -> Ty -> Array Int
 arities env seen var t = case t of
   TForAll v inner -> if v == var then [] else arities env seen var inner
-  TConstrained c inner -> constraintArities c <> arities env seen var inner
   TRowCons _ a r -> arities env seen var a <> arities env seen var r
   _ -> do
     let { head, args } = typeSpine t
@@ -350,21 +291,12 @@ arities env seen var t = case t of
       TVar v | v == var -> length args : nested
       TCon name | not (elem name seen) -> nested <> concat (zipWith (through name) (paramsOf name) args)
       TForAll _ _ -> arities env seen var head <> nested
-      TConstrained _ _ -> arities env seen var head <> nested
       TRowCons _ _ _ -> arities env seen var head <> nested
       _ -> nested
   where
-  constraintArities c = case lookupIn _.classes c.class_ env of
-    Just decl -> concat (zipWith (\p a -> if a == TVar var then classArities c.class_ decl p else arities env seen var a) decl.params c.args)
-    Nothing -> []
-  classArities name decl p =
-    if elem name seen then []
-    else
-      concatMap (\m -> arities env (snoc seen name) p m.type_) decl.members
-        <> concatMap (\s -> arities env (snoc seen name) p (TConstrained s TRowEmpty)) decl.supers
-  paramsOf name = case lookupIn _.datas name env, lookupIn _.synonyms name env of
-    Just d, _ -> map (\p -> Tuple p (concatMap _.args d.ctors)) d.params
-    _, Just s -> map (\p -> Tuple p [ s.body ]) s.params
+  paramsOf name = case dataDecl env name, classFields env name of
+    Just d, _ -> map (\p -> Tuple p (map (normalType env) (concatMap _.args d.ctors))) d.params
+    _, Just c -> map (\p -> Tuple p (map snd c.fields)) c.params
     _, _ -> []
   through name (Tuple p bodies) a
     | a == TVar var = concatMap (arities env (snoc seen name) p) bodies
@@ -376,53 +308,92 @@ typeBinders open close vars types = joinWith "" <$> for vars \v -> do
   pure (" " <> open <> typeVar v <> " : " <> kind <> close)
 
 declareType :: QName -> M Unit
-declareType name@(QName home short) = do
+declareType name = do
   env <- gets _.env
-  case lookupIn _.datas name env of
-    Nothing
-      | maybe false (elem short <<< _.foreignTypes <<< _.docs) (Map.lookup home env.modules) ->
-          throwError (showQName name <> " is a foreign type")
-      | otherwise -> throwError (showQName name <> " isn't exported, so its definition can't be read")
+  let group = typeGroup env name
+  types <- for (if null group then [ name ] else Array.sort group) \n -> case dataDecl env n of
+    Nothing -> throwError (showQName n <> " isn't exported, so its definition can't be read")
     Just decl -> do
-      let
-        -- Without this, a type with hidden constructors would look empty, and
-        -- anything can be proved about the values of an empty type.
-        inCode = maybe 0 (length <<< filter isOurs <<< concatMap _.binds <<< _.groups <<< _.core) (Map.lookup home env.modules)
-        isOurs b = case b.expr of
-          Constructor _ t _ -> t == short
-          _ -> false
-        hidden = if decl.newtype_ then null decl.ctors else length decl.ctors /= inCode
-      when hidden (throwError ("the constructors of " <> showQName name <> " aren't exported, so its definition can't be read"))
-      params <- typeBinders "(" ")" decl.params (concatMap _.args decl.ctors)
-      let self = joinWith " " (globalName name : map typeVar decl.params)
-      if decl.newtype_ then do
-        inner <- traverse typeText (concatMap _.args decl.ctors)
-        emit [ plain ("abbrev " <> globalName name <> params <> " := " <> joinWith " " inner) ]
-      else do
-        ctors <- for decl.ctors \c -> do
-          args <- traverse typeText c.args
-          pure (plain ("  | " <> quote c.name <> " : " <> joinWith " → " (snoc args self)))
-        emit
-          ( [ plain ("inductive " <> globalName name <> params <> " where") ] <> ctors
-              -- Trying every value of an enumeration is cheap, so proofs needn't spell it out.
-              <> if Array.all (null <<< _.args) decl.ctors then [ plain ("attribute [grind cases] " <> globalName name) ] else []
-          )
+      -- Without this, a type with hidden constructors would look empty, and
+      -- anything can be proved about the values of an empty type.
+      when (if decl.newtype_ then null decl.ctors else length decl.ctors /= constructorsInCode env n)
+        (throwError ("the constructors of " <> showQName n <> " aren't exported, so its definition can't be read"))
+      pure { name: n, decl }
+  let line n text = { text, loc: Just { path: pathOf env n, pos: noPos, name: n } }
+  case types of
+    -- Foreign types look like this. So do empty ones, which nothing is lost by
+    -- treating the same.
+    [ { decl } ] | not decl.newtype_, null decl.ctors -> declareForeignType (line name) name decl
+    [ { decl } ] | null group && decl.newtype_ -> do
+      params <- typeBinders "(" ")" decl.params (argsOf env decl)
+      inner <- traverse typeText (argsOf env decl)
+      emit [ line name ("abbrev " <> globalName name <> params <> " := " <> joinWith " " inner) ]
+    _ -> do
+      -- Lean wants types that are declared together to share their parameters.
+      let shared = maybe [] _.decl.params (Array.head types)
+      parts <- for types \t -> do
+        let rename = substType (Map.fromFoldable (zipWith (\old new -> Tuple old (TVar new)) t.decl.params shared))
+        params <- typeBinders "(" ")" shared (map rename (argsOf env t.decl))
+        ctors <- for t.decl.ctors \c -> do
+          args <- traverse (typeText <<< rename <<< normalType env) c.args
+          pure (line t.name ("  | " <> quote c.name <> " : " <> joinWith " → " (snoc args (joinWith " " (globalName t.name : map typeVar shared)))))
+        pure { params, lines: line t.name ("inductive " <> globalName t.name <> params <> " where") : ctors }
+      case parts of
+        [ one ] -> emit one.lines
+        _
+          | length (Array.nub (map _.params parts)) == 1 -> emit ([ line name "mutual" ] <> concatMap _.lines parts <> [ line name "end" ])
+          | otherwise -> throwError ("types that refer to each other must have the same parameters (" <> joinWith ", " (map (showQName <<< _.name) types) <> ")")
+      -- Trying every value of an enumeration is cheap, so proofs needn't spell it out.
+      for_ types \t -> when (Array.all (null <<< _.args) t.decl.ctors) (emit [ line name ("attribute [grind cases] " <> globalName t.name) ])
+  where
+  argsOf env decl = map (normalType env) (concatMap _.args decl.ctors)
+
+pathOf :: Env -> QName -> String
+pathOf env (QName home _) = maybe "" _.core.path (Map.lookup home env.modules)
+
+constructorsInCode :: Env -> QName -> Int
+constructorsInCode env (QName home short) = maybe 0 (length <<< filter isOurs <<< concatMap _.binds <<< _.groups <<< _.core) (Map.lookup home env.modules)
+  where
+  isOurs b = case b.expr of
+    Constructor _ t _ -> t == short
+    _ -> false
+
+-- | All that is known about a foreign type is that it isn't empty.
+declareForeignType :: (String -> Line) -> QName -> DataDecl -> M Unit
+declareForeignType line name decl = do
+  kinds <- case decl.kind of
+    Nothing -> pure (map (const "Type") decl.params)
+    Just k -> traverse kindText (splitArrows k).args
+  let
+    vars = mapWithIndex (\i _ -> "a" <> show i) kinds
+    binders = joinWith "" (zipWith (\v k -> " (" <> v <> " : " <> k <> ")") vars kinds)
+    spec = quote' name "$Foreign"
+    at f = joinWith " " (f : vars)
+  emit
+    [ line ("opaque " <> spec <> " : " <> joinWith " → " (snoc (map (\k -> "(" <> k <> ")") kinds) "_root_.NonemptyType.{0}"))
+    , line ("def " <> globalName name <> binders <> " : Type := (" <> at spec <> ").type")
+    , line ("instance" <> binders <> " : _root_.Nonempty (" <> at (globalName name) <> ") := (" <> at spec <> ").property")
+    ]
+  where
+  quote' (QName home short) suffix = globalName (QName home (short <> suffix))
+  kindText k = case k of
+    TApp (TApp (TCon (QName "Prim" "Function")) a) b -> (\x y -> "(" <> x <> " → " <> y <> ")") <$> kindText a <*> kindText b
+    TCon _ -> pure "Type"
+    TVar _ -> pure "Type"
+    _ -> throwError ("the kind of " <> showQName name <> " isn't supported")
 
 declareClass :: QName -> M Unit
 declareClass name = do
   env <- gets _.env
-  case lookupIn _.classes name env of
+  case classFields env name of
     Nothing -> throwError ("the class " <> showQName name <> " isn't exported or is built into the compiler")
-    Just decl -> do
-      let types = map _.type_ decl.members <> map (\s -> TConstrained s TRowEmpty) decl.supers
-      params <- typeBinders "(" ")" decl.params types
-      supers <- for (Array.mapWithIndex Tuple decl.supers) \(Tuple i s) -> do
-        t <- constraint s
-        pure (plain ("  " <> quote (superField i s) <> " : _root_.Unit → " <> t))
-      members <- for decl.members \m -> do
-        t <- typeText m.type_
-        pure (plain ("  " <> quote m.name <> " : " <> t))
-      emit (plain ("structure " <> className name <> params <> " where") : supers <> members)
+    Just class_ -> do
+      let line text = { text, loc: Just { path: pathOf env name, pos: noPos, name } }
+      params <- typeBinders "(" ")" class_.params (map snd class_.fields)
+      fields <- for class_.fields \(Tuple label t) -> do
+        text <- typeText t
+        pure (line ("  " <> quote label <> " : " <> text))
+      emit (line ("structure " <> className name <> params <> " where") : fields)
 
 -- Values
 
@@ -430,137 +401,448 @@ declareValue :: QName -> M Unit
 declareValue name@(QName home _) = do
   env <- gets _.env
   case Map.lookup name env.groups of
-    Nothing -> throwError (showQName name <> " is foreign code")
+    Nothing -> declareForeign name
     Just group -> do
-      let
-        path = maybe "" _.core.path (Map.lookup home env.modules)
+      let path = pathOf env name
       sigs <- for group.binds \b -> case lookupSig (QName home b.name) env of
-        Just sig -> pure { b, sig }
-        Nothing -> throwError (home <> "." <> b.name <> " isn't exported, so its type can't be read")
+        Just sig -> pure { b, sig: sig { type_ = closeRows sig.type_ } }
+        Nothing -> throwError ("the type of " <> home <> "." <> b.name <> " can't be read")
       let instances = filter (isJust <<< _.sig.instance_) sigs
       if group.recursive && not (null instances) then do
         for_ sigs \{ b, sig } -> when (isNothing sig.instance_)
           (throwError (home <> "." <> b.name <> " and an instance refer to each other, which isn't supported yet"))
-        declareRecursiveInstances env home path instances
-      else do
-        decls <- for sigs \{ b, sig } -> declareBind { path, pos: b.pos, name: QName home b.name } sig.type_ (inlineDicts env b.expr)
-        case decls of
-          [ one ] -> emit one
-          _ -> emit ([ plain "mutual" ] <> concat decls <> [ plain "end" ])
+        declareRecursiveInstances home path instances
+      else
+        declareDefinitions path (map (\{ b, sig } -> { name: QName home b.name, pos: b.pos, type_: sig.type_, expr: readable env b.expr }) sigs)
 
 use :: String -> M Unit
 use def = modify_ \s -> s { uses = Set.insert def s.uses }
 
-declareBind :: Loc -> Ty -> Expr -> M (Array Line)
-declareBind loc signature expr = do
+-- | Declares definitions that may refer to each other.
+declareDefinitions :: String -> Array Definition -> M Unit
+declareDefinitions path given = elaborateAll given >>= traverse_ (declareCycle path) <<< cycles
+
+-- | Splits definitions into groups that really refer to each other, each after the
+-- | ones it uses.
+cycles :: Array Definition -> Array (Array Definition)
+cycles definitions = go [] (map _.name definitions)
+  where
+  direct = Map.fromFoldable (map (\d -> Tuple d.name (filter (flip elem (map _.name definitions)) (globals d.expr))) definitions)
+  next n = fromMaybe [] (Map.lookup n direct)
+  reach = Map.fromFoldable (map (\d -> Tuple d.name (grow (next d.name))) definitions)
+  grow names =
+    let
+      more = Array.nub (names <> concatMap next names)
+    in
+      if length more == length names then names else grow more
+  reaches a b = maybe false (elem b) (Map.lookup a reach)
+  go done todo = case Array.find (\n -> Array.all (\m -> reaches m n || not (reaches n m)) todo) todo of
+    Nothing -> done
+    Just n ->
+      let
+        group = filter (\m -> m == n || reaches n m && reaches m n) todo
+      in
+        go (snoc done (filter (\d -> elem d.name group) definitions)) (filter (\m -> not (elem m group)) todo)
+
+declareCycle :: String -> Array Definition -> M Unit
+declareCycle path definitions = do
+  let
+    names = map _.name definitions
+    recursive = any (mentions names <<< _.expr) definitions
+  parts <- for definitions \d -> declareBind (if recursive then names else []) { path, pos: d.pos, name: d.name } d.type_ d.expr
+  let
+    together ls = case ls of
+      [ one ] -> one
+      _ -> [ plain "mutual" ] <> concat ls <> [ plain "end" ]
+    guesses = foldl max 0 (map (length <<< _.endings) parts)
+    attempt i = together
+      ( parts <#> \p -> p.lines <> case Array.index p.endings (min i (length p.endings - 1)) of
+          Just e -> map (\l -> l { text = e }) (Array.take 1 p.lines)
+          Nothing -> []
+      )
+  emit $ (_ <> concatMap _.equation parts)
+    if guesses == 0 || any (null <<< _.endings) parts then together (map _.lines parts)
+    else [ plain "ps_first" ] <> concatMap attempt (Array.range 0 (guesses - 1)) <> together (map _.lines parts) <> [ plain "ps_end" ]
+
+-- | Moves local functions out, and makes the copies of functions over open records
+-- | that these definitions need. Local functions that call back into the definitions
+-- | join them, and the others are declared when something uses them.
+elaborateAll :: Array Definition -> M (Array Definition)
+elaborateAll given = do
+  env <- gets _.env
+  results <- for given \d -> case elaborate env d of
+    Left reason -> throwError reason
+    Right r -> pure { definition: d { expr = r.expr }, lifted: r.lifted, copies: r.copies }
+  for_ (concatMap _.copies results) \c -> when (not (Map.member c.name env.made)) do
+    let QName _ short = c.name
+    group <- case Map.lookup c.of_ env.groups of
+      Just { recursive, binds: [ b ] } -> pure { recursive, binds: [ b { name = short } ] }
+      _ -> throwError (showQName c.of_ <> " works on open records and is mutually recursive, which isn't supported")
+    register [ Tuple c.name c.type_ ] group
+  let
+    lifted = concatMap _.lifted results
+    grow names =
+      let
+        more = Array.nub (names <> concatMap (map _.name <<< _.definitions) (filter (any (mentions names <<< _.expr) <<< _.definitions) lifted))
+      in
+        if length more == length names then names else grow more
+    joined = grow (map _.name given)
+    belongs g = any (\d -> elem d.name joined) g.definitions
+  for_ lifted \g ->
+    if belongs g then for_ g.definitions \d -> modify_ \s -> s
+      { status = Map.insert (ValueNode d.name) InProgress s.status
+      , env = s.env { made = Map.insert d.name d.type_ s.env.made }
+      }
+    else register (map (\d -> Tuple d.name d.type_) g.definitions)
+      { recursive: g.recursive, binds: map (\d -> let QName _ short = d.name in { name: short, pos: d.pos, expr: d.expr }) g.definitions }
+  modify_ \s -> s { inner = foldl (\m d -> Set.insert (globalName d.name) m) s.inner (concatMap _.definitions lifted) }
+  pure (map _.definition results <> concatMap _.definitions (filter belongs lifted))
+  where
+  register types group = for_ types \(Tuple name t) -> modify_ \s -> s
+    { env = s.env { made = Map.insert name t s.env.made, groups = Map.insert name group s.env.groups } }
+
+type Declared =
+  { lines :: Array Line
+  -- | Ways to show that its recursion ends, if Lean may need one.
+  , endings :: Array String
+  -- | What it is equal to, when Lean needs to be told.
+  , equation :: Array Line
+  }
+
+declareBind :: Array QName -> Loc -> Ty -> Expr -> M Declared
+declareBind group loc signature expr = do
+  outer <- gets _.uses
   let isTheorem = (splitArrows signature).result == TCon theoremName
   sig <- parameters signature expr
-  let start keyword = keyword <> " " <> globalName loc.name <> sig.binders <> " : "
+  let
+    start keyword = keyword <> " " <> globalName loc.name <> sig.binders <> " : "
+    guesses = if null group then [] else measures group sig.params sig.body
   if isTheorem then do
     let { head, args } = spine sig.body
     case head, args of
-      Global _ (QName "Proof" "theorem"), [ law, reason ] | null sig.rest -> do
+      Global _ (QName "Proof" "theorem"), [ law, reason ] -> do
         statement <- expression law
         steps <- proof loc reason
-        defs <- gets _.uses
-        let tactic = closeGoal (Array.fromFoldable defs)
+        endings <- traverse ending guesses
+        looping <- gets _.looping
+        inner <- gets _.inner
+        defs <- facts
+        let tactic = closeGoal { looping, inner } defs
         pure
-          ( { text: start "theorem" <> statement <> " := by", loc: Just loc }
+          { endings
+          , equation: []
+          , lines: { text: start "theorem" <> "ps_any% " <> statement <> " := by", loc: Just loc }
               : map (\s -> { text: "  " <> (if s.closes then s.text <> tactic else s.text), loc: Just loc { pos = s.pos } }) steps
-          )
+          }
       _, _ -> throwError "a theorem must have a single equation of the form `name args = theorem law reason`"
   else do
     result <- typeText sig.result
-    body <- expression sig.body
+    before <- gets _.remember
+    modify_ _ { remember = not (null guesses) }
+    inner <- expression sig.core
+    -- Says what it is before giving it more arguments, which Lean can't always tell.
+    core <- if null sig.extra then pure "" else typeText (Array.foldr (fn <<< _.type_) sig.result sig.extra)
+    let body = if null sig.extra then inner else "((" <> inner <> " : " <> core <> ") " <> joinWith " " (map (quote <<< _.name) sig.extra) <> ")"
+    modify_ _ { remember = before }
+    endings <- traverse ending guesses
     use (globalName loc.name)
-    pure [ { text: start "def" <> result <> " := " <> body, loc: Just loc } ]
+    when (not (null guesses)) (modify_ \st -> st { looping = Set.insert (globalName loc.name) st.looping })
+    -- Lean's automation can't rewrite a match that records what it looked at.
+    let
+      recorded = not (null guesses) && String.contains (Pattern witness) body
+      self = globalName loc.name
+      line text = { text, loc: Just loc }
+      -- Unfolding only rewrites calls with all their arguments, and `map reverse` or
+      -- an instance's members have none.
+      bare = not recorded && null group && not (null sig.params) && (not (null sig.extra) || isMember)
+      isMember = String.contains (Pattern ".") (shortName loc.name)
+      binder p = quote p.name
+      whole = "(" <> self <> joinWith "" (map (\v -> " (" <> typeVar v <> " := " <> typeVar v <> ")") sig.vars) <> ")"
+      simpler = known loc.name
+      equations = case simpler of
+        Just k -> k.equations
+        Nothing
+          | recorded -> [ self <> ".«$plain»" ]
+          | bare -> [ self, self <> ".«$bare»" ]
+          | otherwise -> []
+    when (not (null equations)) (modify_ \st -> st { equations = Map.insert self equations st.equations })
+    -- What a simpler equation hides doesn't matter to proofs.
+    when (isJust simpler) (modify_ _ { uses = Set.insert self outer })
+    pure
+      { endings
+      , lines: [ { text: start "def" <> result <> " := ps_any% " <> body, loc: Just loc } ]
+      , equation:
+          case simpler of
+            Just k -> map line k.lines
+            Nothing
+              | recorded ->
+                  [ line
+                      ( "theorem " <> self <> ".«$plain»" <> sig.binders <> " : " <> joinWith " " (self : map binder sig.params) <> " = "
+                          <> forget body
+                          <> " := by rw ["
+                          <> self
+                          <> ".eq_def]; repeat' split; all_goals grind"
+                      )
+                  ]
+              | bare -> [ line ("theorem " <> self <> ".«$bare»" <> sig.types <> " : " <> whole <> " = (fun" <> sig.values <> " => " <> body <> ") := rfl") ]
+              | otherwise -> []
+      }
+
+-- | The definitions a proof may unfold.
+facts :: M (Array String)
+facts = gets \s -> withLaws (concatMap (\d -> fromMaybe [ d ] (Map.lookup d s.equations)) (Array.fromFoldable s.uses))
+  where
+  withLaws defs = defs <> laws defs
+
+isLooping :: Set String -> String -> Boolean
+isLooping looping d = Set.member d looping || maybe false (flip Set.member looping) (String.stripSuffix (Pattern ".«$plain»") d)
+
+witness :: String
+witness = "LIT_seen"
+
+forget :: String -> String
+forget = Regex.replace (unsafeRegex (witness <> "[0-9]+ : ") Regex.global) ""
+
+-- | What gets smaller, and how to prove it.
+ending :: Measure -> M String
+ending measure = do
+  amount <- case measure of
+    Down x Nothing _ -> pure (quote x <> ".toUInt32.toNat")
+    Down x (Just bound) extra -> (\b -> "(" <> quote x <> " - " <> b <> plus extra <> ").toUInt32.toNat") <$> expression bound
+    Up x bound extra -> (\b -> "(" <> b <> " - " <> quote x <> plus extra <> ").toUInt32.toNat") <$> expression bound
+    Size x -> pure (quote x <> ".toInt.natAbs")
+    Length x -> pure ("(_root_.List.length " <> quote x <> ")")
+  defs <- facts
+  looping <- gets _.looping
+  let
+    -- The simplifier could unfold these forever.
+    simple = filter (not <<< isLooping looping) defs
+    list names = " [" <> joinWith ", " ([ root <> "model.toUInt32_lt" ] <> defs <> names) <> "]"
+    known = list (helpers defs)
+  pure
+    ( "termination_by " <> amount <> " decreasing_by all_goals (first | decreasing_tactic | grind" <> known
+        <> " | exact "
+        <> root
+        <> "model.step _ _ (by grind"
+        <> known
+        <> ") (by grind"
+        <> known
+        <> ") | (simp_all"
+        <> " ["
+        <> joinWith ", " simple
+        <> "]"
+        <> "; done) | (simp_all; grind"
+        <> known
+        <> byCases simple
+        <> "))"
+    )
+  where
+  byCases defs = case measure of
+    Length x -> ") | (cases " <> quote x <> " <;> simp_all [" <> joinWith ", " defs <> "]; done"
+    _ -> ""
+  plus extra = if extra == 0 then "" else " + " <> show extra
+
+-- | A foreign function is taken to be some function of its type, and nothing more
+-- | is known about it. That is no assumption at all as long as one exists, so types
+-- | that promise too much, like `forall a b. a -> b`, are refused.
+declareForeign :: QName -> M Unit
+declareForeign name@(QName home short) = do
+  env <- gets _.env
+  let known = maybe false (elem short <<< _.foreigns <<< _.core) (Map.lookup home env.modules)
+  case lookupSig name env of
+    Just sig | known -> do
+      let t = closeRows sig.type_
+      text <- typeText t
+      value <- inhabitant 4 [] t
+      case value of
+        Nothing -> throwError (showQName name <> " is foreign code, and its type promises more than can be taken on trust")
+        Just v -> do
+          emit [ { text: "opaque " <> globalName name <> " : " <> text <> " := " <> v, loc: Just { path: pathOf env name, pos: noPos, name } } ]
+          modify_ \s -> s { assumed = snoc s.assumed name }
+    _ -> throwError (showQName name <> " is foreign code, and its type can't be read")
+
+-- | Some value of a type, to show that there is one.
+inhabitant :: Int -> Array { term :: String, type_ :: Ty } -> Ty -> M (Maybe String)
+inhabitant depth scope t = do
+  env <- gets _.env
+  let { head, args } = typeSpine t
+  case Array.find (\x -> x.type_ == t) scope of
+    Just x -> pure (Just x.term)
+    Nothing | depth == 0 -> pure Nothing
+    Nothing -> case head, args of
+      TForAll _ inner, [] -> inhabitant depth scope inner
+      TCon (QName "Prim" "Function"), [ a, b ] -> do
+        let x = "x" <> show (length scope)
+        map (\v -> "(fun " <> x <> " => " <> v <> ")") <$> inhabitant depth (snoc scope { term: x, type_: a }) b
+      TCon (QName "Prim" "Record"), [ row ] -> do
+        fields <- closedRow row
+        values <- for fields \(Tuple label ty) -> map (\v -> quote label <> " := " <> v) <$> inhabitant (depth - 1) scope ty
+        text <- typeText t
+        pure ((\vs -> "({ " <> joinWith ", " vs <> " } : " <> text <> ")") <$> sequence values)
+      TCon name, _
+        | Just v <- foreignValue name -> pure (Just v)
+        | Just decl <- dataDecl env name ->
+            if null decl.ctors then pure (if decl.newtype_ then Nothing else Just "(_root_.Classical.choice inferInstance)")
+            else firstOf decl.ctors \c -> do
+              let at = substType (Map.fromFoldable (zip decl.params args))
+              values <- for c.args (inhabitant (depth - 1) scope <<< at <<< normalType env)
+              let QName home _ = name
+              pure
+                ( sequence values <#> \vs ->
+                    if decl.newtype_ && null (typeGroup env name) then joinWith " " vs
+                    else applied (ctorName (QName home c.name) (shortName name)) vs
+                )
+      _, _ -> pure Nothing
+  where
+  firstOf :: forall a. Array a -> (a -> M (Maybe String)) -> M (Maybe String)
+  firstOf xs f = case uncons xs of
+    Nothing -> pure Nothing
+    Just { head, tail } -> f head >>= case _ of
+      Just v -> pure (Just v)
+      Nothing -> firstOf tail f
 
 -- | Lean's automation, from the quickest to the most thorough. When none of it
 -- | works, the last steps leave the simplified goal behind for the error message.
-closeGoal :: Array String -> String
-closeGoal defs = "first | " <> joinWith " | " (withHelpers <> [ "grind" <> list defs, "(simp_all" <> list defs <> "; done)", "(simp_all" <> list defs <> "; grind" <> list defs <> ")", "simp_all" <> list defs, "skip" ])
+closeGoal :: { looping :: Set String, inner :: Set String } -> Array String -> String
+closeGoal { looping, inner } defs = "first | " <> joinWith " | "
+  (withHelpers <> [ "grind" <> list defs, "ps_same", "decide +kernel" ] <> followLoops <> unfoldLoops <> [ "(simp_all" <> list simple <> "; done)", "(simp_all" <> list simple <> "; grind" <> list defs <> ")", "simp_all" <> list simple, "skip" ])
   where
+  loops = filter (\d -> Set.member d inner) defs
+  followLoops =
+    if null loops then []
+    else [ "((try simp only" <> list simple <> "); ps_loop " <> joinWith " " loops <> " <;> grind" <> list defs <> ")" ]
+  unfoldLoops =
+    if not (any (isLooping looping) defs) then []
+    else [ "ps_quietly (simp_all" <> list defs <> "; done)", "ps_quietly (simp_all" <> list defs <> "; grind" <> list defs <> ")" ]
+  simple = filter (not <<< isLooping looping) defs
   list names = if null names then "" else " [" <> joinWith ", " names <> "]"
-  facts = helpers defs
+  extra = helpers defs
   opaque = filter (\d -> not (elem d (modelsIn (joinWith " " defs)))) defs
-  withHelpers = if null facts then [] else [ "grind" <> list (opaque <> facts) ]
+  withHelpers = if null extra then [] else [ "grind" <> list (opaque <> extra) ]
 
 -- | Moves leading lambdas into the declaration's binders, where Lean looks for
--- | the argument that a recursion shrinks.
-parameters :: Ty -> Expr -> M { binders :: String, result :: Ty, body :: Expr, rest :: Array (Either ClassUse Ty) }
+-- | the argument that a recursion shrinks. A function that is defined without naming
+-- | its arguments gets names for them, because Lean only unfolds functions that have
+-- | all their arguments.
+parameters :: Ty -> Expr -> M { vars :: Array String, types :: String, values :: String, binders :: String, params :: Array Param, extra :: Array Param, result :: Ty, core :: Expr, body :: Expr }
 parameters signature expr = do
   let { vars, args, result } = splitArrows signature
-  types <- typeBinders "{" "}" vars [ signature ]
+  types <- typeBinders "{" "}" vars [ Array.foldr fn result args ]
   let
-    go acc todo e = case uncons todo, e of
-      Just { head, tail }, Abs _ x body -> do
-        t <- either' constraint typeText head
-        go (acc <> " (" <> quote x <> " : " <> t <> ")") tail body
-      _, _ -> pure { binders: types <> acc, result: Array.foldr rebuild result todo, body: e, rest: todo }
-  go "" args expr
-  where
-  rebuild (Left c) t = TConstrained c t
-  rebuild (Right a) t = TApp (TApp (TCon (QName "Prim" "Function")) a) t
-  either' f g = case _ of
-    Left a -> f a
-    Right b -> g b
+    go named todo e = case uncons todo, e of
+      Just { head, tail }, Abs _ x body -> go (snoc named { name: x, type_: head }) tail body
+      _, _ -> { named, todo, core: e }
+    found = go [] args expr
+    pos = exprPos expr
+    extra = mapWithIndex (\i t -> { name: "arg'" <> show i, type_: t }) found.todo
+    params = found.named <> extra
+    -- `alaF Disj foldMap` coerces `foldMap`, and Lean can't tell that the functors
+    -- are functions. Without them it only has to compare the types.
+    coercing e = case spine e of
+      { head: Global p (QName "Data.Newtype" "alaF"), args: [ _, _, _, _, _, f ] } ->
+        applyTo p (Global p (QName "Safe.Coerce" "coerce")) [ Global p (QName "Prim" "undefined"), f ]
+      _ -> e
+  binders <- for params \p -> (\t -> " (" <> quote p.name <> " : " <> t <> ")") <$> typeText p.type_
+  pure
+    { vars
+    , types
+    , values: joinWith "" binders
+    , binders: types <> joinWith "" binders
+    , params
+    , extra
+    , result
+    , core: if null extra then found.core else coercing found.core
+    , body: applyTo pos found.core (map (Local pos <<< _.name) extra)
+    }
 
 -- | A recursive instance (`eq` on a list calls `eq` on its tail) becomes one
 -- | recursive function per member, because Lean only accepts recursion that shrinks
 -- | an argument.
-declareRecursiveInstances :: Env -> String -> String -> Array { b :: Bind, sig :: Sig } -> M Unit
-declareRecursiveInstances env home path instances = do
+declareRecursiveInstances :: String -> String -> Array { b :: Bind, sig :: Sig } -> M Unit
+declareRecursiveInstances home path instances = do
+  env <- gets _.env
+  let
+    unsupported :: forall a r. { name :: String | r } -> M a
+    unsupported b = throwError ("the instance " <> home <> "." <> b.name <> " isn't supported")
   parts <- for instances \{ b, sig } -> do
-    instance_ <- maybe (throwError "not an instance") pure sig.instance_
-    let { head, args: classArgs } = typeSpine instance_.head
+    deps <- maybe (unsupported b) (pure <<< length <<< _.deps) sig.instance_
+    let
+      { vars, args, result } = splitArrows sig.type_
+      { head, args: classArgs } = typeSpine result
     class_ <- case head of
-      TCon c | Just decl <- lookupIn _.classes c env -> pure { name: c, decl }
-      _ -> throwError ("the instance " <> home <> "." <> b.name <> " isn't supported")
-    let { params, body } = peel (length instance_.deps) (inlineDicts env b.expr)
+      TCon c | Just decl <- classFields env c, Just { members } <- lookupIn _.classes c env ->
+        pure { name: c, params: decl.params, fields: decl.fields, members: map _.name members }
+      _ -> unsupported b
+    let { params, body } = peel deps (readable env b.expr)
     fields <- case body of
       App _ _ (Global _ _) (Lit _ (RecordLit fs)) -> pure fs
-      _ -> throwError ("the instance " <> home <> "." <> b.name <> " isn't supported")
-    pure { b, instance_, class_, classArgs, params, fields }
+      _ -> unsupported b
+    pure { b, sig, vars, deps: args, class_, classArgs, params, fields }
   let
+    memberName p m = QName home (p.b.name <> "." <> m)
     lifted = Map.fromFoldable do
       p <- parts
-      m <- p.class_.decl.members
+      m <- p.class_.members
       let QName classHome _ = p.class_.name
-      pure (Tuple (Tuple (QName classHome m.name) (QName home p.b.name)) { arity: length p.params, name: QName home (p.b.name <> "." <> m.name) })
+      pure (Tuple (Tuple (QName classHome m) (QName home p.b.name)) { arity: length p.params, name: memberName p m })
+
+    -- A member may be defined by a function that takes the instance itself, as in
+    -- `apply = ap`. Putting that function's body there shows what it really uses.
+    unfolded :: Int -> Expr -> Expr
+    unfolded fuel e =
+      let
+        e' = rewriteOnce (open fuel) (relink e)
+      in
+        if fuel == 0 || e' == e then e' else unfolded (fuel - 1) e'
+    isOurs = case _ of
+      Global _ n -> any (\p -> QName home p.b.name == n) parts
+      _ -> false
+    open fuel e = do
+      let { head, args } = spine e
+      case head of
+        Global _ n
+          | any (isOurs <<< _.head <<< spine) args
+          , not (any (\p -> QName home p.b.name == n) parts)
+          , Just { recursive: false, binds: [ b ] } <- Map.lookup n env.groups
+          , isNothing (Map.lookup n env.members) -> Just (beta (show fuel) (readable env b.expr) args)
+        Accessor _ label d
+          | { head: Global _ n, args: given } <- spine d
+          , Just p <- Array.find (\q -> QName home q.b.name == n) parts
+          , length given == length p.params
+          , Just field <- lookup label p.fields -> Just (beta (show fuel) (abstract noPos p.params field) (given <> args))
+        _ -> Nothing
     relink = rewrite \e -> do
       let { head, args } = spine e
       case head, uncons args of
         Global pos member, Just { head: dict, tail }
           | { head: Global _ inst, args: dictArgs } <- spine dict
           , Just l <- Map.lookup (Tuple member inst) lifted
-          , l.arity == length dictArgs -> Just (foldl (App pos false) (Global pos l.name) (dictArgs <> tail))
+          , l.arity == length dictArgs -> Just (applyTo pos (Global pos l.name) (dictArgs <> tail))
         _, _ -> Nothing
-  modify_ \s -> s { status = foldl (\m l -> Map.insert (ValueNode l.name) InProgress m) s.status lifted }
-  functions <- for parts \p -> for p.class_.decl.members \m -> do
-    field <- maybe (throwError ("the instance " <> home <> "." <> p.b.name <> " isn't supported")) pure (lookup m.name p.fields)
-    let
-      memberType = substType (Map.fromFoldable (zip p.class_.decl.params p.classArgs)) m.type_
-      signature = Array.foldr TConstrained memberType p.instance_.deps
-      vars = filter (_ /= "") (typeVars signature)
-    declareBind { path, pos: p.b.pos, name: QName home (p.b.name <> "." <> m.name) }
-      (Array.foldr TForAll signature vars)
-      (Array.foldr (Abs (exprPos field)) (relink field) p.params)
-  emit case concat functions of
-    [ one ] -> one
-    many -> [ plain "mutual" ] <> concat many <> [ plain "end" ]
-  for_ parts \p -> do
+  functions <- for parts \p -> for p.class_.members \m -> do
+    field <- maybe (unsupported p.b) pure (lookup m p.fields)
+    t <- maybe (unsupported p.b) pure (lookup m p.class_.fields)
+    let memberType = substType (Map.fromFoldable (zip p.class_.params p.classArgs)) t
+    pure
+      { name: memberName p m
+      , pos: p.b.pos
+      , type_: normalType env (foralls p.vars (Array.foldr fn memberType p.deps))
+      , expr: abstract (exprPos field) p.params (settle (unfolded 100 field))
+      }
+  for_ (concat functions) \d -> modify_ \s -> s
+    { status = Map.insert (ValueNode d.name) InProgress s.status
+    , env = s.env { made = Map.insert d.name d.type_ s.env.made }
+    }
+  declareDefinitions path (concat functions)
+  declareDefinitions path $ parts <#> \p -> do
     let
       pos = p.b.pos
-      isMember name = any (\m -> m.name == name) p.class_.decl.members
       fields = p.fields <#> \(Tuple label e) -> Tuple label
-        if isMember label then foldl (App pos false) (Global pos (QName home (p.b.name <> "." <> label))) (map (Local pos) p.params)
+        if elem label p.class_.members then applyTo pos (Global pos (memberName p label)) (map (Local pos) p.params)
         else relink e
       QName classHome classShort = p.class_.name
       whole = App pos false (Global pos (QName classHome (classShort <> "$Dict"))) (Lit pos (RecordLit fields))
-      signature = Array.foldr TConstrained p.instance_.head p.instance_.deps
-    line <- declareBind { path, pos, name: QName home p.b.name } (Array.foldr TForAll signature (typeVars signature))
-      (Array.foldr (Abs pos) whole p.params)
-    emit line
+    { name: QName home p.b.name, pos, type_: p.sig.type_, expr: abstract pos p.params whole }
 
 peel :: Int -> Expr -> { params :: Array String, body :: Expr }
 peel n = go []
@@ -571,44 +853,10 @@ peel n = go []
 
 -- Expressions
 
-spine :: Expr -> { head :: Expr, args :: Array Expr }
-spine = go []
-  where
-  go args = case _ of
-    App _ _ f a -> go (a : args) f
-    head -> { head, args }
-
--- | Rewrites top down wherever the function answers.
-rewrite :: (Expr -> Maybe Expr) -> Expr -> Expr
-rewrite f = go
-  where
-  go e = descend (fromMaybe e (f e))
-  descend = case _ of
-    Lit p l -> Lit p case l of
-      ArrayLit xs -> ArrayLit (map go xs)
-      RecordLit fs -> RecordLit (map (map go) fs)
-      other -> other
-    App p s a b -> App p s (go a) (go b)
-    Abs p x b -> Abs p x (go b)
-    Let p gs b -> Let p (map (\g -> g { binds = map (\i -> i { expr = go i.expr }) g.binds }) gs) (go b)
-    Case p ss alts -> Case p (map go ss) (map (\a -> a { body = goBody a.body }) alts)
-    Accessor p l e -> Accessor p l (go e)
-    Update p e fs -> Update p (go e) (map (map go) fs)
-    e -> e
-  goBody = case _ of
-    Plain e -> Plain (go e)
-    Guarded gs -> Guarded (map (\g -> { guard: go g.guard, expr: go g.expr }) gs)
-
--- | Safe without renaming, because the compiler gives every local its own name.
-substitute :: String -> Expr -> Expr -> Expr
-substitute name e = rewrite case _ of
-  Local _ x | x == name -> Just e
-  _ -> Nothing
-
 -- | The compiler names instance applications (`eq1 = eq dictEq`) to share them.
 -- | Putting them back keeps goals readable.
-inlineDicts :: Env -> Expr -> Expr
-inlineDicts env = rewrite step
+readable :: Env -> Expr -> Expr
+readable env = settle <<< rewrite step
   where
   step = case _ of
     Let p groups body | Just { head, tail } <- uncons groups -> case head of
@@ -632,10 +880,15 @@ expression expr = do
     Let _ groups body -> do
       binds <- for groups \g -> case g.recursive, g.binds of
         false, [ b ] -> (\e -> "let " <> quote b.name <> " := " <> e <> "; ") <$> expression b.expr
-        _, _ -> throwError ("the local recursive function " <> joinWith ", " (map _.name g.binds) <> " isn't supported yet; move it to the top level")
+        _, _ -> throwError ("the local recursive function " <> joinWith ", " (map _.name g.binds) <> " isn't supported here")
       (\b -> "(" <> joinWith "" binds <> b <> ")") <$> expression body
     Case _ scrutinees alts -> do
-      ss <- traverse expression scrutinees
+      remember <- gets _.remember
+      ss <- for (mapWithIndex Tuple scrutinees) \(Tuple i e) -> do
+        text <- expression e
+        pure case e of
+          Local _ _ -> text
+          _ -> if remember then witness <> show i <> " : " <> text else text
       caseOf ss alts
     Accessor _ label e -> (\x -> x <> "." <> quote label) <$> expression e
     Update _ e fields -> do
@@ -647,6 +900,8 @@ expression expr = do
       let { head, args } = spine expr
       case head of
         Global _ name -> global env name args
+        -- Reaching for a superclass.
+        _ | [ Global _ (QName "Prim" "undefined") ] <- args -> (\f -> applied f [ "()" ]) <$> expression head
         _ -> applied <$> expression head <*> traverse expression args
 
 fieldText :: Tuple String Expr -> M String
@@ -655,6 +910,7 @@ fieldText (Tuple label e) = (\x -> quote label <> " := " <> x) <$> expression e
 literal :: Literal Expr -> M String
 literal = case _ of
   IntLit n -> pure ("(" <> n <> " : _root_.Int32)")
+  NumberLit n -> pure (numberLit n)
   BoolLit b -> pure (show b)
   StringLit s -> pure (stringLit s)
   CharLit c -> charLit c
@@ -665,6 +921,9 @@ literal = case _ of
     new <- traverse fieldText fields
     pure ("({ " <> joinWith ", " new <> " } : " <> joinWith " " (recordName labels : map (const "_") labels) <> ")")
   OtherLit what -> throwError (what <> " values aren't supported")
+
+numberLit :: String -> String
+numberLit n = "(" <> String.replaceAll (Pattern "+") (String.Replacement "") n <> " : _root_.Float)"
 
 charLit :: String -> M String
 charLit c = case CodeUnits.toChar c of
@@ -679,10 +938,13 @@ global env name args = do
 
 globalText :: Env -> QName -> Array Expr -> M String
 globalText env name@(QName home short) args = case home, short, args of
-  "Prim", "undefined", [] -> pure "_root_.Unit.unit"
+  "Prim", "undefined", [] -> pure "(by ps_undefined)"
   "Proof", "equals", [ a, b ] -> (\x y -> "(" <> x <> " = " <> y <> ")") <$> expression a <*> expression b
   "Proof", "holds", [ a ] -> (\x -> "(" <> x <> " = true)") <$> expression a
   "Proof", "implies", [ a, b ] -> (\x y -> "(" <> x <> " → " <> y <> ")") <$> expression a <*> expression b
+  -- Calling an uncurried function is calling it.
+  "Data.Function.Uncurried", _, _ | isUncurrying -> identically
+  "Effect.Uncurried", _, _ | isUncurrying -> identically
   "Proof", _, _ -> throwError ("Proof." <> short <> " can't be used here")
   _, _, _
     | Just { head: dict, tail } <- uncons args, Global _ inst <- dict -> do
@@ -692,6 +954,13 @@ globalText env name@(QName home short) args = case home, short, args of
           Nothing -> ordinary
     | otherwise -> ordinary
   where
+  isUncurrying = Array.any (\p -> isJust (stripPrefix (Pattern p) short)) [ "runFn", "mkFn", "runEffectFn", "mkEffectFn" ]
+  identically = do
+    rest <- traverse expression args
+    pure case uncons rest of
+      Nothing -> "(fun f => f)"
+      Just { head, tail } -> applied head tail
+
   -- The table goes by short names, so make sure they are Prelude's.
   shortcut' inst rest =
     if elem home [ "Data.Eq", "Data.Ord", "Data.Semiring", "Data.Ring", "Data.EuclideanRing", "Data.HeytingAlgebra", "Control.Category", "Control.Semigroupoid" ] then shortcut name inst rest
@@ -700,64 +969,70 @@ globalText env name@(QName home short) args = case home, short, args of
     | Just model <- foreignModel name = applied model <$> traverse expression args
     | Just class_ <- Map.lookup name env.members = do
         need (ClassNode class_)
-        applied (className class_ <> "." <> quote short) <$> traverse expression args
-    | Just class_ <- String.stripSuffix (String.Pattern "$Dict") short = case args of
+        let member = className class_ <> "." <> quote short
+        given <- traverse expression args
+        pure case uncons given of
+          Just { head: dict, tail } -> applied ("(ps_member% " <> member <> " " <> dict <> ")") tail
+          Nothing -> member
+    | Just class_ <- String.stripSuffix (Pattern "$Dict") short = case args of
         [ Lit _ (RecordLit fields) ] -> do
           need (ClassNode (QName home class_))
           new <- traverse fieldText fields
           pure ("{ " <> joinWith ", " new <> " }")
         _ -> throwError ("the instance of " <> class_ <> " isn't supported")
     | Just type' <- constructorOf env name = do
-        need (TypeNode (QName home type'.name))
+        need (TypeNode type'.name)
         rest <- traverse expression args
-        if type'.newtype_ then pure case uncons rest of
+        if type'.transparent then pure case uncons rest of
           Nothing -> "(fun x => x)"
           Just { head, tail } -> applied head tail
-        else pure (applied (ctorName name type'.name) rest)
+        else pure (applied (ctorName name (shortName type'.name)) rest)
     | otherwise = do
         need (ValueNode name)
         applied (globalName name) <$> traverse expression args
-
-constructorOf :: Env -> QName -> Maybe { name :: String, newtype_ :: Boolean }
-constructorOf env (QName home ctor) = do
-  m <- Map.lookup home env.modules
-  Tuple name decl <- Array.find (\(Tuple _ d) -> any (\c -> c.name == ctor) d.ctors) (Map.toUnfoldable m.docs.datas)
-  pure { name, newtype_: decl.newtype_ }
 
 -- | When every guard of an alternative fails, matching goes on with the ones after
 -- | it. The unguarded ones before it are repeated, though they can't match, because
 -- | Lean wants to see all cases covered.
 caseOf :: Array String -> Array Alt -> M String
-caseOf scrutinees = go []
+caseOf scrutinees = if null scrutinees then onlyGuards else go []
   where
-  go before alts = do
-    { arms } <- walk before alts []
-    pure ("(match " <> joinWith ", " scrutinees <> " with " <> joinWith " " arms <> ")")
+  onlyGuards alts = case uncons alts of
+    Nothing -> pure "MISSING_CASE"
+    Just { head: alt, tail } -> chain (guardsOf alt.body) =<< onlyGuards tail
+
+  guardsOf = case _ of
+    Plain e -> [ { guard: Nothing, expr: e } ]
+    Guarded gs -> map (\g -> { guard: if isTrue g.guard then Nothing else Just g.guard, expr: g.expr }) gs
+
+  go = rematch
+
+  rematch before alts = render <$> walk before alts before
+
+  render { arms, whole } = case whole of
+    Just text -> text
+    Nothing
+      | null arms -> "MISSING_CASE"
+      | otherwise -> "(match " <> joinWith ", " scrutinees <> " with " <> joinWith " " arms <> ")"
 
   walk before alts arms = case uncons alts of
-    Nothing -> pure { arms }
+    Nothing -> pure { arms, whole: Nothing }
     Just { head: alt, tail } -> do
       { patterns, tests } <- patternsOf alt.binders
       case alt.body, tests of
+        -- It matches anything, so there is nothing to look at yet.
+        _, [] | null arms && Array.all (_ == "_") patterns -> do
+          whole <- chain (guardsOf alt.body) =<< rematch before tail
+          pure { arms, whole: Just whole }
         Plain e, [] -> do
           body <- expression e
           walk (snoc before (arm patterns body)) tail (snoc arms (arm patterns body))
         _, _ -> do
-          let
-            guards = case alt.body of
-              Plain e -> [ { guard: Nothing, expr: e } ]
-              Guarded gs -> map (\g -> { guard: if isTrue g.guard then Nothing else Just g.guard, expr: g.expr }) gs
           rest <- rematch before tail
-          inner <- chain guards rest
+          inner <- chain (guardsOf alt.body) rest
           let body = if null tests then inner else "(if " <> joinWith " ∧ " tests <> " then " <> inner <> " else " <> rest <> ")"
           let arms' = snoc arms (arm patterns body)
-          if catchesAll patterns then pure { arms: arms' } else walk before tail arms'
-
-  rematch before tail
-    | null before && null tail = pure "MISSING_CASE"
-    | otherwise = do
-        { arms } <- walk before tail before
-        pure ("(match " <> joinWith ", " scrutinees <> " with " <> joinWith " " arms <> ")")
+          if catchesAll patterns then pure { arms: arms', whole: Nothing } else walk before tail arms'
 
   chain guards rest = case uncons guards of
     Nothing -> pure rest
@@ -769,7 +1044,7 @@ caseOf scrutinees = go []
       pure ("(if " <> test <> " then " <> yes <> " else " <> no <> ")")
 
   -- Nothing after a row of plain variables is reachable in Lean's match.
-  catchesAll = Array.all (\p -> String.contains (String.Pattern "LIT") p && not (String.contains (String.Pattern " ") p) || p == "_")
+  catchesAll = Array.all (\p -> String.contains (Pattern "LIT") p && not (String.contains (Pattern " ") p) || p == "_")
 
   arm patterns body = "| " <> joinWith ", " patterns <> " => " <> body
 
@@ -795,6 +1070,8 @@ pattern fresh = case _ of
   LitBinder l -> case l of
     BoolLit b -> pure { text: show b, tests: [] }
     IntLit n -> pure { text: fresh, tests: [ fresh <> " = (" <> n <> " : _root_.Int32)" ] }
+    -- Unlike `=`, this says that 0.0 and -0.0 are the same, as JavaScript does.
+    NumberLit n -> pure { text: fresh, tests: [ "(" <> fresh <> " == " <> numberLit n <> ") = true" ] }
     StringLit s -> pure { text: fresh, tests: [ fresh <> " = " <> stringLit s ] }
     CharLit c -> charLit c <#> \t -> { text: fresh, tests: [ fresh <> " = " <> t ] }
     ArrayLit bs -> do
@@ -813,7 +1090,7 @@ pattern fresh = case _ of
     ps <- nested args
     let tests = concatMap _.tests ps
     pure case constructorOf env ctor, ps of
-      Just { newtype_: true }, [ p ] -> p
+      Just { transparent: true }, [ p ] -> p
       _, _ -> { text: "(" <> joinWith " " (ctorName ctor typeName : map _.text ps) <> ")", tests }
   where
   nested bs = traverse (\(Tuple i b) -> pattern (fresh <> "_" <> show i) b) (mapWithIndex Tuple bs)
@@ -847,9 +1124,9 @@ proof loc = go ""
         pure ({ text: indent <> "match " <> joinWith ", " ss <> " with", pos, closes: false } : concat arms)
       _ -> case spine expr of
         { head: Global _ (QName "Proof" "qed"), args: [] } -> pure [ { text: indent, pos, closes: true } ]
-        { head: Global _ (QName "Proof" "by"), args: [ Lit _ (ArrayLit facts) ] } -> do
-          used <- for (mapWithIndex Tuple facts) \(Tuple i fact) -> do
+        { head: Global _ (QName "Proof" "by"), args: [ Lit _ (ArrayLit used) ] } -> do
+          named <- for (mapWithIndex Tuple used) \(Tuple i fact) -> do
             text <- expression fact
             pure { text: indent <> "have used" <> show (i + 1) <> " := " <> text, pos: exprPos fact, closes: false }
-          pure (snoc used { text: indent, pos, closes: true })
+          pure (snoc named { text: indent, pos, closes: true })
         _ -> throwError ("the proof of " <> showQName loc.name <> " must be built from `case`, `qed` and `by [...]`")

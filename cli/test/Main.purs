@@ -2,7 +2,7 @@ module Test.Main (main) where
 
 import Prelude
 
-import Data.Array (all, concatMap, elem, filter, mapMaybe, nub, null, (\\))
+import Data.Array (all, concatMap, filter, mapMaybe, nub, null, (\\))
 import Data.Array as Array
 import Data.Int as Int
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -13,10 +13,14 @@ import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Console (log)
 import Effect.Exception (throw)
+import Edges.Proofs as Edges
 import Features.Proofs as Features
+import Library.Proofs as Library
+import Loops.Proofs as Loops
 import Node.Encoding (Encoding(..))
 import Node.FS.Sync (readTextFile, writeTextFile)
 import Node.Process as Process
+import Numbers.Proofs as Numbers
 import PursProve.CoreFn (QName(..))
 import PursProve.Lean (foreignModel, header)
 import PursProve.Run (run)
@@ -59,11 +63,33 @@ bogusFails = do
   r <- prove "prove-bogus"
   let
     modules =
-      [ "BigProduct", "Circular", "CircularPair", "Coerced", "DivOverflow", "Endless", "FalseLaw", "Foreign", "Hidden", "Lawless", "Leaning", "LostElement", "Private", "WrapAround" ]
+      [ "Arrays"
+      , "BigProduct"
+      , "Circular"
+      , "CircularPair"
+      , "Coerced"
+      , "Conjured"
+      , "DivOverflow"
+      , "Effects"
+      , "Endless"
+      , "FalseLaw"
+      , "Foreign"
+      , "ForeignType"
+      , "Hidden"
+      , "Lawless"
+      , "Leaning"
+      , "Loops"
+      , "LostElement"
+      , "Numbers"
+      , "Private"
+      , "Records"
+      , "SelfReference"
+      , "WrapAround"
+      ]
     failedModules = nub (map (fromMaybe "" <<< flip Array.index 1 <<< String.split (String.Pattern ".")) r.failed)
   pure
     ( (if r.status == 1 then [] else [ "exit status " <> show r.status <> "\n" <> r.text ])
-        <> map (_ <> " was proved") (filter (_ /= "Bogus.Private.visible") r.proved)
+        <> map (_ <> " was proved") ((r.proved \\ [ "Bogus.Private.visible", "Bogus.Conjured.vacuous" ]))
         <> map (_ <> " wasn't reported") (modules \\ failedModules)
     )
 
@@ -75,6 +101,16 @@ factsHold = pure (mapMaybe (\(Tuple name fact) -> if fact then Nothing else Just
     , Tuple "literals" Features.literals
     , Tuple "arithmetic" Features.arithmetic
     , Tuple "libraries" Features.libraries
+    , Tuple "indexing" Edges.indexing
+    , Tuple "slicing" Edges.slicing
+    , Tuple "building" Edges.building
+    , Tuple "comparing" Edges.comparing
+    , Tuple "folding" Edges.folding
+    , Tuple "strings" Edges.strings
+    , Tuple "numbers" Edges.numbers
+    , Tuple "rounding" Numbers.rounding
+    , Tuple "loops" Loops.loops
+    , Tuple "arrays" Library.arrays
     ]
 
 -- | Runs each modelled operation in Lean and in JavaScript on the values where

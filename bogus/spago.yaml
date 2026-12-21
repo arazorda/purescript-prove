@@ -2,6 +2,11 @@ package:
   name: prove-bogus
   description: Theorems the checker must reject
   dependencies:
+    - arrays
+    - console
+    - effect
+    - lists
+    - maybe
     - prelude
     - prove
     - unsafe-coerce

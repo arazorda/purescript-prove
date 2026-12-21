@@ -14,6 +14,11 @@
         "path": "bogus",
         "core": {
           "dependencies": [
+            "arrays",
+            "console",
+            "effect",
+            "lists",
+            "maybe",
             "prelude",
             "prove",
             "unsafe-coerce"
@@ -59,10 +64,15 @@
         "path": "examples",
         "core": {
           "dependencies": [
+            "arrays",
+            "console",
+            "effect",
             "either",
+            "lists",
             "maybe",
             "prelude",
             "prove",
+            "strings",
             "tuples"
           ]
         },

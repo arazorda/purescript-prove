@@ -8,9 +8,10 @@ import Data.Argonaut.Decode.Parser (parseJson)
 import Data.Array (concat, concatMap, elem, filter, filterA, null, uncons)
 import Data.Array as Array
 import Data.Either (Either(..))
-import Data.Foldable (for_)
+import Data.Foldable (foldl, for_)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
+import Data.Set as Set
 import Data.String (joinWith)
 import Data.String as String
 import Data.Traversable (for)
@@ -20,14 +21,17 @@ import Effect.Console (error, log)
 import Effect.Exception (message, throw, try)
 import Node.Encoding (Encoding(..))
 import Node.FS.Perms (mkPerms, all) as Perms
-import Node.FS.Sync (exists, mkdir', readTextFile, readdir, writeTextFile)
+import Node.FS.Stats (modifiedTime)
+import Node.FS.Sync (exists, mkdir', readTextFile, readdir, stat, writeTextFile)
 import Node.Path as Path
 import Node.Process as Process
 import PursProve.Check (judge, program, render, succeeded)
 import PursProve.CoreFn (Module, decodeModule)
-import PursProve.Docs (Docs, decodeDocs)
+import PursProve.Docs (Docs, decodeDocs, openPrefix)
+import PursProve.Env (Loaded, mkEnv, reachableModules)
+import PursProve.Open (openCopy)
 import PursProve.Run (packageRoot, run)
-import PursProve.Translate (Loaded, theoremsIn, translate)
+import PursProve.Translate (theoremsIn, translate)
 
 type Options =
   { build :: Boolean
@@ -79,8 +83,12 @@ parse options args = case uncons args of
 
 check :: Options -> Effect Boolean
 check options = do
-  when options.build (build options)
-  loaded <- load options
+  globs <- if options.build then Just <$> sources options else pure Nothing
+  for_ globs (compile options)
+  first <- load options
+  loaded <- case globs of
+    Just gs -> openUp options gs first
+    Nothing -> pure first
   let
     chosen = Array.fromFoldable (Map.values loaded.modules) # filter \m ->
       if null options.modules then elem m.core.name loaded.roots else elem m.core.name options.modules
@@ -90,7 +98,7 @@ check options = do
   if null theorems then throw "No theorems found"
   else do
     let output = translate loaded.modules theorems
-    mkdir' ".purs-prove" { recursive: true, mode: Perms.mkPerms Perms.all Perms.all Perms.all }
+    makeFolder ".purs-prove"
     let file = ".purs-prove/Proofs.lean"
     writeTextFile UTF8 file (program theorems output)
     stdout <- runLean file
@@ -100,11 +108,8 @@ check options = do
         log (render report)
         pure (succeeded report)
 
--- | Spago won't let the compiler write anything but JavaScript, so this only has it
--- | fetch and list the sources. The compiler then writes into a separate folder,
--- | which leaves `output` alone.
-build :: Options -> Effect Unit
-build options = do
+sources :: Options -> Effect (Array String)
+sources options = do
   let
     package = case options.package of
       Just p -> [ "-p", p ]
@@ -112,14 +117,68 @@ build options = do
   fetched <- run "spago" ([ "fetch", "--quiet" ] <> package)
   when (fetched.status == 127) (throw "Can't find spago")
   when (fetched.status /= 0) (throw ("Spago failed\n" <> fetched.stdout <> fetched.stderr))
-  sources <- run "spago" ([ "sources", "--json", "--quiet" ] <> package)
-  when (sources.status /= 0) (throw ("Spago failed\n" <> sources.stdout <> sources.stderr))
-  globs <- case decodeJson =<< parseJson sources.stdout of
+  listed <- run "spago" ([ "sources", "--json", "--quiet" ] <> package)
+  when (listed.status /= 0) (throw ("Spago failed\n" <> listed.stdout <> listed.stderr))
+  case decodeJson =<< parseJson listed.stdout of
     Left e -> throw ("Spago's list of sources wasn't understood: " <> printJsonDecodeError e)
-    Right gs -> pure (gs :: Array String)
-  compiled <- run "purs" ([ "compile", "--codegen", "corefn,docs", "--output", options.output ] <> globs)
+    Right gs -> pure gs
+
+-- | Spago won't let the compiler write anything but JavaScript, so this only has it
+-- | fetch and list the sources. The compiler then writes into a separate folder,
+-- | which leaves `output` alone.
+compile :: Options -> Array String -> Effect Unit
+compile options globs = do
+  compiled <- compiler options globs
   when (compiled.status == 127) (throw "Can't find purs")
   when (compiled.status /= 0) (throw ("The build failed\n" <> compiled.stdout <> compiled.stderr))
+
+compiler :: Options -> Array String -> Effect { status :: Int, stdout :: String, stderr :: String }
+compiler options globs = run "purs" ([ "compile", "--codegen", "corefn,docs", "--output", options.output ] <> globs)
+
+-- | Reads the types of private definitions too, in the modules the theorems depend
+-- | on. Types can lead to more modules, so this repeats until there are no new ones.
+openUp :: Options -> Array String -> { modules :: Loaded, roots :: Array String } -> Effect { modules :: Loaded, roots :: Array String }
+openUp options globs first = go [] first
+  where
+  folder = ".purs-prove/open"
+  go done loaded = do
+    let
+      theorems = map _.name (concatMap theoremsIn (Array.fromFoldable (Map.values (Map.filterKeys (flip elem (options.modules <> loaded.roots)) loaded.modules))))
+      reached = Array.fromFoldable (Set.fromFoldable loaded.roots <> reachableModules (mkEnv loaded.modules) theorems)
+      new = filter (\m -> not (elem m done)) reached
+    copies <- Array.catMaybes <$> for new \name -> case Map.lookup name loaded.modules of
+      Nothing -> pure Nothing
+      Just m -> do
+        source <- readTextFile UTF8 m.core.path
+        for (openCopy source) \copy -> do
+          makeFolder folder
+          let file = Path.concat [ folder, name <> ".purs" ]
+          writeIfNew file copy
+          let foreign_ = String.take (String.length m.core.path - 5) m.core.path <> ".js"
+          hasForeign <- exists foreign_
+          when hasForeign (readTextFile UTF8 foreign_ >>= writeIfNew (Path.concat [ folder, name <> ".js" ]))
+          pure { name, file }
+    if null copies then pure loaded
+    else do
+      -- A copy that doesn't compile leaves its module as it was.
+      _ <- compiler options (globs <> map _.file copies)
+      opened <- for copies \c -> do
+        let docs = Path.concat [ options.output, openPrefix <> c.name, "docs.json" ]
+        present <- exists docs
+        -- One left over from before the module changed is no use.
+        current <- if present then (\a b -> modifiedTime a >= modifiedTime b) <$> stat docs <*> stat c.file else pure false
+        if current then Just <<< Tuple c.name <$> readJson decodeDocs docs else pure Nothing
+      let modules = foldl (\ms (Tuple name docs) -> Map.update (\m -> Just (m { docs = docs })) name ms) loaded.modules (Array.catMaybes opened)
+      go (done <> new) (loaded { modules = modules })
+
+  -- The compiler goes by the time a file was written.
+  writeIfNew file text = do
+    present <- exists file
+    old <- if present then Just <$> readTextFile UTF8 file else pure Nothing
+    when (old /= Just text) (writeTextFile UTF8 file text)
+
+makeFolder :: String -> Effect Unit
+makeFolder folder = mkdir' folder { recursive: true, mode: Perms.mkPerms Perms.all Perms.all Perms.all }
 
 -- | Lean's version is pinned, because its automation changes between releases.
 runLean :: String -> Effect String
@@ -136,7 +195,8 @@ load :: Options -> Effect { modules :: Loaded, roots :: Array String }
 load options = do
   present <- exists options.output
   unless present (throw ("There is no " <> options.output <> " folder"))
-  names <- filterA (\n -> exists (Path.concat [ options.output, n, "corefn.json" ])) =<< readdir options.output
+  folders <- filter (\n -> String.take (String.length openPrefix) n /= openPrefix) <$> readdir options.output
+  names <- filterA (\n -> exists (Path.concat [ options.output, n, "corefn.json" ])) folders
   cores <- for names readCore
   -- Folders of deleted modules stay behind in the output.
   current <- filterA (\c -> exists c.path) cores
