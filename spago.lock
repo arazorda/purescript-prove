@@ -14,15 +14,19 @@
         "path": "bogus",
         "core": {
           "dependencies": [
+            "aff",
             "arrays",
             "console",
             "effect",
+            "either",
+            "exceptions",
             "integers",
             "lists",
             "maybe",
             "prelude",
             "prove",
             "strings",
+            "transformers",
             "unsafe-coerce"
           ]
         },
@@ -66,15 +70,19 @@
         "path": "examples",
         "core": {
           "dependencies": [
+            "aff",
             "arrays",
             "console",
             "effect",
             "either",
+            "exceptions",
             "lists",
             "maybe",
             "prelude",
             "prove",
             "strings",
+            "tailrec",
+            "transformers",
             "tuples"
           ]
         },

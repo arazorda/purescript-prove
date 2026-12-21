@@ -42,7 +42,7 @@ import PursProve.Expr (abstract, applyTo, beta, freeLocals, globals, mentions, r
 import PursProve.Known (known)
 import PursProve.Lean (foreignModel, foreignNeeds, foreignType, foreignValue, helpers, laws, quote, root, shortcut, stringLit)
 import PursProve.RecordInstances as RecordInstances
-import PursProve.Models (equationsFor, modelsIn)
+import PursProve.Models (equationsFor, handling, modelsIn)
 import PursProve.Measure (Measure(..), Param, helpersOf, isStructural, measures)
 
 -- | Where a line of Lean came from, to report its errors there.
@@ -581,6 +581,8 @@ declareBind group loc signature expr = do
     lemmas <- if null guesses then pure [] else shrinks
     endings <- traverse (ending group lemmas) guesses
     some <- if null group then pure Nothing else inhabitant 4 [] sig.result
+    -- Lean wants to work out the variables of an instance from its type.
+    resultVars <- typeBinders "{" "}" (filter (\v -> String.contains (Pattern (typeVar v)) (result <> fromMaybe "" some)) sig.vars) [ sig.result ]
     use (globalName loc.name)
     when (not (null group) && not (isStructural group sig.params sig.body)) (modify_ \st -> st { looping = Set.insert (globalName loc.name) st.looping })
     -- Lean's automation can't rewrite a match that records what it looked at.
@@ -606,7 +608,7 @@ declareBind group loc signature expr = do
     when (isJust simpler) (modify_ _ { uses = Set.insert self outer })
     pure
       { endings
-      , partial: some <#> \v -> [ line ("instance " <> self <> ".«$some»" <> sig.types <> " : _root_.Nonempty " <> result <> " := ⟨" <> v <> "⟩") ]
+      , partial: some <#> \v -> [ line ("instance " <> self <> ".«$some»" <> resultVars <> " : _root_.Nonempty " <> result <> " := ⟨" <> v <> "⟩") ]
       , lines: [ { text: start "def" <> result <> " := ps_any% " <> body, loc: Just loc } ]
       , equation:
           case simpler of
@@ -627,7 +629,7 @@ declareBind group loc signature expr = do
 
 -- | The definitions a proof may unfold.
 facts :: M (Array String)
-facts = gets \s -> withLaws (concatMap (\d -> fromMaybe [ d ] (Map.lookup d s.equations)) (Array.fromFoldable s.uses))
+facts = gets \s -> withLaws (Array.nub (concatMap (\d -> fromMaybe [ d ] (Map.lookup d s.equations)) (Array.fromFoldable s.uses)))
   where
   withLaws defs = defs <> laws defs
 
@@ -658,7 +660,7 @@ ending group lemmas measure = do
   let
     -- The simplifier could unfold these forever.
     simple = filter (not <<< isLooping looping) defs
-    list names = " [" <> joinWith ", " ([ root <> "model.toUInt32_lt", "_root_.List.length_filter_le" ] <> lemmas <> defs <> names) <> "]"
+    list names = " [" <> joinWith ", " ([ root <> "model.toUInt32_lt", "_root_.List.length_filter_le" ] <> lemmas <> forGrind defs <> names) <> "]"
     known = list (helpers defs)
     -- A lemma about a loop needs its call to stay as it is.
     lemma = case measure of
@@ -729,7 +731,7 @@ shrinking name = do
           _ -> []
         known = concatMap (\d -> fromMaybe [ d ] (Map.lookup d equations)) uses
         call = "(" <> joinWith " " (globalName name : names) <> ")"
-        list = " [" <> joinWith ", " (known <> sized) <> "]"
+        list = " [" <> joinWith ", " (forGrind known <> sized) <> "]"
       lemmas <- for same \(Tuple x _) -> do
         let
           self = globalName name <> ".«$" <> x <> "»"
@@ -809,20 +811,31 @@ inhabitant depth scope t = do
 -- | works, the last steps leave the simplified goal behind for the error message.
 closeGoal :: { looping :: Set String, inner :: Set String } -> Array String -> String
 closeGoal { looping, inner } defs = "first | " <> joinWith " | "
-  (withHelpers <> [ "grind" <> list defs, "ps_same", "decide +kernel" ] <> followLoops <> unfoldLoops <> [ "(simp_all" <> list simple <> "; done)", "(simp_all" <> list simple <> "; grind" <> list defs <> ")", "simp_all" <> list simple, "skip" ])
+  ([ "ps_same" ] <> withHelpers <> [ grind defs, "decide +kernel" ] <> followLoops <> unfoldLoops <> handlers <> [ "(simp_all" <> list simple <> "; done)", "(simp_all" <> list simple <> "; " <> grind defs <> ")", "simp_all" <> list simple, "skip" ])
   where
   loops = filter (\d -> Set.member d inner) defs
   followLoops =
     if null loops then []
-    else [ "((try simp only" <> list simple <> "); ps_loop " <> joinWith " " loops <> " <;> grind" <> list defs <> ")" ]
+    else [ "((try simp only" <> list simple <> "); ps_loop " <> joinWith " " loops <> " <;> " <> grind defs <> ")" ]
   unfoldLoops =
     if not (any (isLooping looping) defs) then []
-    else [ "ps_quietly (simp_all" <> list defs <> "; done)", "ps_quietly (simp_all" <> list defs <> "; grind" <> list defs <> ")" ]
+    else [ "ps_quietly (simp_all" <> list defs <> "; done)", "ps_quietly (simp_all" <> list defs <> "; ps_same)", "ps_quietly (simp_all" <> list defs <> "; " <> grind defs <> ")" ]
+  handlers =
+    if not (elem (root <> "model.catchE_catchE") defs) then []
+    else [ "(simp_all" <> list (simple <> handling) <> "; done)", "(simp_all" <> list (simple <> handling) <> "; " <> grind (defs <> handling) <> ")" ]
   simple = filter (not <<< isLooping looping) defs
+  grind names = "grind" <> list (forGrind names)
   list names = if null names then "" else " [" <> joinWith ", " names <> "]"
   extra = helpers defs
   opaque = filter (\d -> not (elem d (modelsIn (joinWith " " defs)))) defs
-  withHelpers = if null extra then [] else [ "grind" <> list (opaque <> extra) ]
+  withHelpers = if null extra then [] else [ grind (opaque <> extra) ]
+
+-- | With these, `grind` goes on for minutes when a theorem is false. The simplifier
+-- | uses them first.
+forGrind :: Array String -> Array String
+forGrind = filter (\d -> not (elem d slow))
+  where
+  slow = map (\law -> root <> "model." <> law) [ "bindE_unit", "bindE_bindE", "catchE_catchE", "handleE_unit", "handleE_handle" ]
 
 -- | Moves leading lambdas into the declaration's binders, where Lean looks for
 -- | the argument that a recursion shrinks. A function that is defined without naming
@@ -1048,6 +1061,23 @@ globalText env name@(QName home short) args = case home, short, args of
   "Data.Function.Uncurried", _, _ | isUncurrying -> identically
   "Effect.Uncurried", _, _ | isUncurrying -> identically
   "Proof", _, _ -> throwError ("Proof." <> short <> " can't be used here")
+  -- What a line of `do` without an arrow means.
+  "Control.Bind", "discard", _
+    | Just { head: Global _ (QName "Control.Bind" "discardUnit"), tail } <- uncons args, not (null tail) ->
+        globalText env (QName "Control.Bind" "bind") tail
+  -- Written out, a recursion that depends on the condition can be seen to end.
+  "Control.Applicative", "when", [ dict, condition, action ] | isEffect "applicative" dict -> do
+    c <- expression condition
+    a <- expression action
+    skip <- nothing dict
+    pure ("(if " <> c <> " then " <> a <> " else " <> skip <> ")")
+  "Control.Applicative", "unless", [ dict, condition, action ] | isEffect "applicative" dict -> do
+    c <- expression condition
+    a <- expression action
+    skip <- nothing dict
+    pure ("(if " <> c <> " then " <> skip <> " else " <> a <> ")")
+  "Control.Apply", "applySecond", [ dict, a, b ] | isEffect "apply" dict ->
+    (\x y -> "(" <> root <> "model.bindE " <> x <> " (fun _ => " <> y <> "))") <$> expression a <*> expression b
   _, _, _
     | Just { head: dict, tail } <- uncons args, Global _ inst <- dict -> do
         rest <- traverse expression tail
@@ -1056,6 +1086,11 @@ globalText env name@(QName home short) args = case home, short, args of
           Nothing -> ordinary
     | otherwise -> ordinary
   where
+  isEffect class_ = case _ of
+    Global _ (QName "Effect" i) -> i == class_ <> "Effect"
+    Global _ (QName "Effect.Aff" i) -> i == class_ <> "Aff"
+    _ -> false
+  nothing dict = globalText env (QName "Control.Applicative" "pure") [ dict, Global noPos (QName "Data.Unit" "unit") ]
   isUncurrying = Array.any (\p -> isJust (stripPrefix (Pattern p) short)) [ "runFn", "mkFn", "runEffectFn", "mkEffectFn" ]
   identically = do
     rest <- traverse expression args
@@ -1065,7 +1100,7 @@ globalText env name@(QName home short) args = case home, short, args of
 
   -- The table goes by short names, so make sure they are Prelude's.
   shortcut' inst rest =
-    if elem home [ "Data.Eq", "Data.Ord", "Data.Semiring", "Data.Ring", "Data.EuclideanRing", "Data.HeytingAlgebra", "Control.Category", "Control.Semigroupoid" ] then shortcut name inst rest
+    if elem home [ "Data.Eq", "Data.Ord", "Data.Semiring", "Data.Ring", "Data.EuclideanRing", "Data.HeytingAlgebra", "Control.Category", "Control.Semigroupoid", "Data.Functor", "Control.Applicative", "Control.Bind", "Control.Monad.Error.Class", "Effect.Class" ] then shortcut name inst rest
     else Nothing
   ordinary
     | Just model <- foreignModel name = do

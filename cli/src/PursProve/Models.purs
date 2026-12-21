@@ -4,6 +4,7 @@
 -- | examples compares it with JavaScript.
 module PursProve.Models
   ( equationsFor
+  , handling
   , libraryModels
   , modelsIn
   ) where
@@ -29,7 +30,7 @@ modelsIn text = map (prefix <> _) (grow (direct text))
   where
   grow names =
     let
-      more = nub (names <> concatMap (\n -> fromMaybe [] (Map.lookup n definitions)) names)
+      more = nub (names <> concatMap (\n -> filter (flip Map.member definitions) (fromMaybe [] (Map.lookup n definitions))) names)
     in
       if Array.length more == Array.length names then names else grow more
 
@@ -37,7 +38,7 @@ modelsIn text = map (prefix <> _) (grow (direct text))
 definitions :: Map String (Array String)
 definitions = Map.fromFoldable (mapMaybe definition (split (Pattern "\n\n") (joinWith "\n" (map separate (split (Pattern "\n") libraryModels)))))
   where
-  separate line = if elem (String.takeWhile (_ /= ' ') line) [ "def", "theorem", "opaque", "--", "instance", "abbrev", "structure", "open", "elab", "syntax", "macro_rules" ] then "\n" <> line else line
+  separate line = if elem (String.takeWhile (_ /= ' ') line) [ "def", "theorem", "opaque", "--", "instance", "abbrev", "inductive", "noncomputable", "section", "variable", "end", "@[partial_fixpoint_monotone]", "structure", "open", "elab", "syntax", "macro_rules" ] then "\n" <> line else line
   definition block = do
     rest <- stripPrefix (Pattern ("def " <> prefix)) block
     let name = word rest
@@ -54,38 +55,143 @@ direct = filter (\n -> Map.member n definitions || elem n [ "mul", "div", "mod",
 
 -- | Proofs use laws about these, and not what they are.
 opaque :: Array String
-opaque = [ "pureE", "bindE", "Same.refl", "Same.symm", "Same.function", "Same.array", "arraySortSteps", "arrayMerge", "arrayMergeInto" ]
+opaque = [ "handleE", "Same.refl", "Same.symm", "Same.function", "Same.array", "arraySortSteps", "arrayMerge", "arrayMergeInto" ]
 
 -- | What proofs may use in place of a definition.
 equationsFor :: Map String (Array String)
 equationsFor = Map.fromFoldable
   [ Tuple (prefix <> "arraySort") (map (prefix <> _) [ "arraySort_length", "arraySort_any", "arraySort_all" ])
   , Tuple (prefix <> "toNumber") (map (prefix <> _) [ "toNumber", "zeroOf_eq", "zeroOf_eq'" ])
+  , effects "pureE" [ "pureE_bindE", "bindE_pureE", "bindE_pureE'", "bindE_unit", "pureE_catchE" ]
+  , effects "bindE" [ "pureE_bindE", "bindE_pureE", "bindE_pureE'", "bindE_unit", "bindE_bindE" ]
+  , effects "throwE" [ "throwE_bindE", "throwE_catchE", "catchE_throwE", "catchE_throwE'" ]
+  , effects "catchE" [ "pureE_catchE", "throwE_catchE", "catchE_throwE", "catchE_throwE'", "catchE_catchE" ]
+  , effects "liftE" [ "liftE_pureE", "liftE_throwE", "liftE_bindE" ]
   ]
+  where
+  effects name laws = Tuple (prefix <> name) (map (prefix <> _) laws)
+
+-- | Rewrites programs to `handleE`, for proofs that involve `catchE`.
+handling :: Array String
+handling = map (prefix <> _) [ "bindE_handle", "catchE_handle", "pureE_handle", "throwE_handle", "handleE_same", "handleE_unit", "handleE_handle" ]
 
 libraryModels :: String
 libraryModels =
-  """opaque «PS-».model.World.spec : NonemptyType.{0}
-opaque «PS-».model.Thrown.spec : NonemptyType.{0}
-instance : Nonempty «PS-».model.World.spec.type := «PS-».model.World.spec.property
-instance : Nonempty «PS-».model.Thrown.spec.type := «PS-».model.Thrown.spec.property
--- Running an effect changes the world, and ends in a value or an exception.
-abbrev «PS-».model.Effect (A : Type) : Type :=
-  «PS-».model.World.spec.type → Except «PS-».model.Thrown.spec.type A × «PS-».model.World.spec.type
-def «PS-».model.pureE {A : Type} (a : A) : «PS-».model.Effect A := fun w => (.ok a, w)
-def «PS-».model.bindE {A B : Type} (m : «PS-».model.Effect A) (f : A → «PS-».model.Effect B) : «PS-».model.Effect B :=
-  fun w => match m w with
-    | (.ok a, w') => f a w'
-    | (.error e, w') => (.error e, w')
-theorem «PS-».model.pureE_bindE {A B : Type} (a : A) (f : A → «PS-».model.Effect B) :
-    «PS-».model.bindE («PS-».model.pureE a) f = f a := rfl
-theorem «PS-».model.bindE_pureE {A : Type} (m : «PS-».model.Effect A) : «PS-».model.bindE m «PS-».model.pureE = m := by
-  funext w; simp only [«PS-».model.bindE, «PS-».model.pureE]; split <;> (symm; assumption)
-theorem «PS-».model.bindE_pureE' {A : Type} (m : «PS-».model.Effect A) :
-    «PS-».model.bindE m (fun a => «PS-».model.pureE a) = m := «PS-».model.bindE_pureE m
-theorem «PS-».model.bindE_bindE {A B C : Type} (m : «PS-».model.Effect A) (f : A → «PS-».model.Effect B) (g : B → «PS-».model.Effect C) :
-    «PS-».model.bindE («PS-».model.bindE m f) g = «PS-».model.bindE m (fun a => «PS-».model.bindE (f a) g) := by
-  funext w; simp only [«PS-».model.bindE]; rcases m w with ⟨r, w'⟩; cases r <;> rfl
+  """noncomputable section
+opaque «PS-».model.World.spec : NonemptyType.{0}
+opaque «PS-».model.Error.spec : NonemptyType.{0}
+opaque «PS-».model.Other.spec : NonemptyType.{0}
+abbrev «PS-».model.World : Type := «PS-».model.World.spec.type
+abbrev «PS-».model.Error : Type := «PS-».model.Error.spec.type
+instance : Nonempty «PS-».model.Error := «PS-».model.Error.spec.property
+-- JavaScript can throw anything, not only errors.
+inductive «PS-».model.Thrown where
+  | error (e : «PS-».model.Error)
+  | other (x : «PS-».model.Other.spec.type)
+-- Running a program changes the world, and ends in a value or an exception, if it
+-- ends. The type of exceptions differs because an `Aff` hands them on as they are.
+inductive «PS-».model.Outcome (E A : Type) where
+  | value (a : A) (w : «PS-».model.World)
+  | thrown (e : E) (w : «PS-».model.World)
+  | endless
+structure «PS-».model.Run (E A : Type) where
+  run : «PS-».model.World → «PS-».model.Outcome E A
+abbrev «PS-».model.Effect (A : Type) : Type := «PS-».model.Run «PS-».model.Thrown A
+abbrev «PS-».model.Aff (A : Type) : Type := «PS-».model.Run «PS-».model.Error A
+def «PS-».model.forever {E A : Type} : «PS-».model.Run E A := ⟨fun _ => .endless⟩
+instance {E A : Type} : Nonempty («PS-».model.Run E A) := ⟨«PS-».model.forever⟩
+def «PS-».model.pureE {E A : Type} (a : A) : «PS-».model.Run E A := ⟨.value a⟩
+def «PS-».model.throwE {E A : Type} (e : E) : «PS-».model.Run E A := ⟨.thrown e⟩
+-- Goes on with one of two programs. Everything can be written with this, in one way
+-- only, so simplifying decides which programs without conditions are the same.
+def «PS-».model.handleE {E D A B : Type} (m : «PS-».model.Run E A) (f : A → «PS-».model.Run D B) (g : E → «PS-».model.Run D B) : «PS-».model.Run D B :=
+  ⟨fun w => match m.run w with
+    | .value a w => (f a).run w
+    | .thrown e w => (g e).run w
+    | .endless => .endless⟩
+def «PS-».model.bindE {E A B : Type} (m : «PS-».model.Run E A) (f : A → «PS-».model.Run E B) : «PS-».model.Run E B := «PS-».model.handleE m f (fun e => «PS-».model.throwE e)
+def «PS-».model.catchE {E D A : Type} (m : «PS-».model.Run E A) (f : E → «PS-».model.Run D A) : «PS-».model.Run D A := «PS-».model.handleE m (fun a => «PS-».model.pureE a) f
+def «PS-».model.mapE {E A B : Type} (f : A → B) (m : «PS-».model.Run E A) : «PS-».model.Run E B := «PS-».model.bindE m (fun a => «PS-».model.pureE (f a))
+-- `Aff` keeps what was thrown, and `catchException` makes an error of it.
+opaque «PS-».model.otherAsError : «PS-».model.Other.spec.type → «PS-».model.Error
+opaque «PS-».model.errorFromOther : «PS-».model.Other.spec.type → «PS-».model.Error
+def «PS-».model.throwException {A : Type} (e : «PS-».model.Error) : «PS-».model.Effect A := «PS-».model.throwE (.error e)
+def «PS-».model.catchException {A : Type} (f : «PS-».model.Error → «PS-».model.Effect A) (m : «PS-».model.Effect A) : «PS-».model.Effect A :=
+  «PS-».model.catchE m (fun e => match e with | .error e => f e | .other x => f («PS-».model.errorFromOther x))
+def «PS-».model.liftE {A : Type} (m : «PS-».model.Effect A) : «PS-».model.Aff A :=
+  «PS-».model.catchE m (fun e => match e with | .error e => «PS-».model.throwE e | .other x => «PS-».model.throwE («PS-».model.otherAsError x))
+def «PS-».model.foreachE {A : Type} (xs : List A) (f : A → «PS-».model.Effect Unit) : «PS-».model.Effect Unit := match xs with
+  | [] => «PS-».model.pureE ()
+  | x :: xs => «PS-».model.bindE (f x) (fun _ => «PS-».model.foreachE xs f)
+def «PS-».model.forSteps (n : Nat) (i : Int32) (f : Int32 → «PS-».model.Effect Unit) : «PS-».model.Effect Unit := match n with
+  | 0 => «PS-».model.pureE ()
+  | n + 1 => «PS-».model.bindE (f i) (fun _ => «PS-».model.forSteps n (i + 1) f)
+def «PS-».model.forE (low high : Int32) (f : Int32 → «PS-».model.Effect Unit) : «PS-».model.Effect Unit := «PS-».model.forSteps (high.toInt - low.toInt).toNat low f
+section
+variable {E D F A B C : Type}
+theorem «PS-».model.bindE_handle (m : «PS-».model.Run E A) (f : A → «PS-».model.Run E B) : «PS-».model.bindE m f = «PS-».model.handleE m f (fun e => «PS-».model.throwE e) := rfl
+theorem «PS-».model.catchE_handle (m : «PS-».model.Run E A) (f : E → «PS-».model.Run D A) : «PS-».model.catchE m f = «PS-».model.handleE m (fun a => «PS-».model.pureE a) f := rfl
+theorem «PS-».model.pureE_handle (a : A) (f : A → «PS-».model.Run D B) (g : E → «PS-».model.Run D B) : «PS-».model.handleE («PS-».model.pureE a) f g = f a := rfl
+theorem «PS-».model.throwE_handle (e : E) (f : A → «PS-».model.Run D B) (g : E → «PS-».model.Run D B) : «PS-».model.handleE («PS-».model.throwE e) f g = g e := rfl
+theorem «PS-».model.handleE_same (m : «PS-».model.Run E A) : «PS-».model.handleE m (fun a => «PS-».model.pureE a) (fun e => «PS-».model.throwE e) = m := by
+  rcases m with ⟨m⟩; simp only [«PS-».model.handleE, «PS-».model.pureE, «PS-».model.throwE]; congr; funext w; cases m w <;> rfl
+theorem «PS-».model.handleE_unit (m : «PS-».model.Run E Unit) : «PS-».model.handleE m (fun _ => «PS-».model.pureE ()) (fun e => «PS-».model.throwE e) = m := «PS-».model.handleE_same m
+theorem «PS-».model.handleE_handle (m : «PS-».model.Run E A) (f : A → «PS-».model.Run D B) (g : E → «PS-».model.Run D B) (h : B → «PS-».model.Run F C) (k : D → «PS-».model.Run F C) :
+    «PS-».model.handleE («PS-».model.handleE m f g) h k = «PS-».model.handleE m (fun a => «PS-».model.handleE (f a) h k) (fun e => «PS-».model.handleE (g e) h k) := by
+  rcases m with ⟨m⟩; simp only [«PS-».model.handleE]; congr; funext w; cases m w <;> rfl
+theorem «PS-».model.pureE_bindE (a : A) (f : A → «PS-».model.Run E B) : «PS-».model.bindE («PS-».model.pureE a) f = f a := rfl
+theorem «PS-».model.throwE_bindE (e : E) (f : A → «PS-».model.Run E B) : «PS-».model.bindE («PS-».model.throwE e) f = «PS-».model.throwE e := rfl
+theorem «PS-».model.bindE_pureE (m : «PS-».model.Run E A) : «PS-».model.bindE m «PS-».model.pureE = m := «PS-».model.handleE_same m
+theorem «PS-».model.bindE_pureE' (m : «PS-».model.Run E A) : «PS-».model.bindE m (fun a => «PS-».model.pureE a) = m := «PS-».model.handleE_same m
+theorem «PS-».model.bindE_unit (m : «PS-».model.Run E Unit) : «PS-».model.bindE m (fun _ => «PS-».model.pureE ()) = m := «PS-».model.handleE_same m
+theorem «PS-».model.bindE_bindE (m : «PS-».model.Run E A) (f : A → «PS-».model.Run E B) (g : B → «PS-».model.Run E C) :
+    «PS-».model.bindE («PS-».model.bindE m f) g = «PS-».model.bindE m (fun a => «PS-».model.bindE (f a) g) := «PS-».model.handleE_handle ..
+theorem «PS-».model.pureE_catchE (a : A) (f : E → «PS-».model.Run D A) : «PS-».model.catchE («PS-».model.pureE a) f = «PS-».model.pureE a := rfl
+theorem «PS-».model.throwE_catchE (e : E) (f : E → «PS-».model.Run D A) : «PS-».model.catchE («PS-».model.throwE e) f = f e := rfl
+theorem «PS-».model.catchE_throwE (m : «PS-».model.Run E A) : «PS-».model.catchE m «PS-».model.throwE = m := «PS-».model.handleE_same m
+theorem «PS-».model.catchE_throwE' (m : «PS-».model.Run E A) : «PS-».model.catchE m (fun e => «PS-».model.throwE e) = m := «PS-».model.handleE_same m
+theorem «PS-».model.catchE_catchE (m : «PS-».model.Run E A) (f : E → «PS-».model.Run D A) (g : D → «PS-».model.Run B A) :
+    «PS-».model.catchE («PS-».model.catchE m f) g = «PS-».model.catchE m (fun e => «PS-».model.catchE (f e) g) := «PS-».model.handleE_handle ..
+theorem «PS-».model.liftE_pureE (a : A) : «PS-».model.liftE («PS-».model.pureE a) = «PS-».model.pureE a := rfl
+theorem «PS-».model.liftE_throwE (e : «PS-».model.Error) : «PS-».model.liftE (A := A) («PS-».model.throwE (.error e)) = «PS-».model.throwE e := rfl
+theorem «PS-».model.liftE_bindE (m : «PS-».model.Effect A) (f : A → «PS-».model.Effect B) : «PS-».model.liftE («PS-».model.bindE m f) = «PS-».model.bindE («PS-».model.liftE m) (fun a => «PS-».model.liftE (f a)) := by
+  simp only [«PS-».model.liftE, «PS-».model.bindE_handle, «PS-».model.catchE_handle, «PS-».model.handleE_handle, «PS-».model.pureE_handle, «PS-».model.throwE_handle]
+  congr; funext e; cases e <;> rfl
+end
+-- Lets a program run itself again, forever if need be.
+open Lean.Order in
+instance «PS-».model.Outcome.order {E A : Type} : CCPO («PS-».model.Outcome E A) := inferInstanceAs (CCPO (FlatOrder («PS-».model.Outcome.endless : «PS-».model.Outcome E A)))
+open Lean.Order in
+instance «PS-».model.Run.order {E A : Type} : CCPO («PS-».model.Run E A) where
+  rel x y := x.run ⊑ y.run
+  rel_refl := PartialOrder.rel_refl
+  rel_trans h h' := PartialOrder.rel_trans h h'
+  rel_antisymm {x y} h h' := by cases x; cases y; congr; exact PartialOrder.rel_antisymm h h'
+  has_csup {c} hc := by
+    have hc' : chain (fun r => c ⟨r⟩) := fun x y hx hy => hc ⟨x⟩ ⟨y⟩ hx hy
+    obtain ⟨s, hs⟩ := CCPO.has_csup hc'
+    exact ⟨⟨s⟩, fun x => ⟨fun h y hy => (hs x.run).mp h y.run hy, fun h => (hs x.run).mpr (fun y hy => h ⟨y⟩ hy)⟩⟩
+open Lean.Order in
+theorem «PS-».model.handleE_monotone.{u} {E D A B : Type} {X : Sort u} [PartialOrder X] (m : X → «PS-».model.Run E A) (f : X → A → «PS-».model.Run D B) (g : X → E → «PS-».model.Run D B)
+    (hm : monotone m) (hf : monotone f) (hg : monotone g) : monotone (fun x => «PS-».model.handleE (m x) (f x) (g x)) := by
+  intro x y h w
+  have same := hm x y h w
+  simp only [«PS-».model.handleE]
+  generalize (m x).run w = r at same ⊢
+  generalize (m y).run w = r' at same ⊢
+  cases same with
+  | bot => exact .bot
+  | refl => cases r with
+    | value a w => exact hf x y h a w
+    | thrown e w => exact hg x y h e w
+    | endless => exact .refl
+open Lean.Order in
+@[partial_fixpoint_monotone] theorem «PS-».model.bindE_monotone.{u} {E A B : Type} {X : Sort u} [PartialOrder X] (m : X → «PS-».model.Run E A) (f : X → A → «PS-».model.Run E B)
+    (hm : monotone m) (hf : monotone f) : monotone (fun x => «PS-».model.bindE (m x) (f x)) := «PS-».model.handleE_monotone m f _ hm hf (monotone_const _)
+open Lean.Order in
+@[partial_fixpoint_monotone] theorem «PS-».model.catchE_monotone.{u} {E D A : Type} {X : Sort u} [PartialOrder X] (m : X → «PS-».model.Run E A) (f : X → E → «PS-».model.Run D A)
+    (hm : monotone m) (hf : monotone f) : monotone (fun x => «PS-».model.catchE (m x) (f x)) := «PS-».model.handleE_monotone m _ f hm (monotone_const _) hf
+end
 -- Shows that two types are the same but for newtypes, which the compiler has checked
 -- but doesn't explain.
 structure «PS-».model.Same (A B : Type) : Type where

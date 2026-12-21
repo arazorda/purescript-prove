@@ -23,7 +23,7 @@ import Data.Array (any, concatMap, elem)
 import Data.Array as Array
 import Data.Enum (fromEnum)
 import Data.Maybe (Maybe(..))
-import Data.String (Pattern(..), contains, joinWith, split)
+import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits (toCharArray)
 import PursProve.CoreFn (QName(..))
 import PursProve.Models (libraryModels)
@@ -250,10 +250,8 @@ elab "ps_loop " names:ident+ : tactic => withMainContext do
 
 -- | How things behave that come with these definitions.
 laws :: Array String -> Array String
-laws defs = effects <> coercions
-  where
-  effects = if any (contains (Pattern (root <> "«Effect»."))) defs then map (\l -> root <> "model." <> l) [ "pureE_bindE", "bindE_pureE", "bindE_pureE'", "bindE_bindE" ] else []
-  coercions = if elem (root <> "model.coerce") defs then map (\l -> root <> "model.Same." <> l) [ "refl", "symm", "function", "array" ] else []
+laws defs =
+  if elem (root <> "model.coerce") defs then map (\l -> root <> "model.Same." <> l) [ "refl", "symm", "function", "array" ] else []
 
 -- | Facts that help with a theorem that uses these definitions. Only `grind` takes them.
 helpers :: Array String -> Array String
@@ -275,6 +273,8 @@ foreignType (QName home name) = case home, name of
   "Prim.Coerce", "Coercible" -> Just "«PS-».model.Same"
   "Data.Unit", "Unit" -> Just "_root_.Unit"
   "Effect", "Effect" -> Just "«PS-».model.Effect"
+  "Effect.Aff", "Aff" -> Just "«PS-».model.Aff"
+  "Effect.Exception", "Error" -> Just "«PS-».model.Error"
   _, _ -> Nothing
 
 -- | A value of each of those types.
@@ -287,7 +287,9 @@ foreignValue (QName home name) = case home, name of
   "Prim", "Char" -> Just "(0 : _root_.UInt16)"
   "Prim", "Array" -> Just "[]"
   "Data.Unit", "Unit" -> Just "()"
-  "Effect", "Effect" -> Just "(fun w => (.error (_root_.Classical.choice inferInstance), w))"
+  "Effect", "Effect" -> Just "«PS-».model.forever"
+  "Effect.Aff", "Aff" -> Just "«PS-».model.forever"
+  "Effect.Exception", "Error" -> Just "(_root_.Classical.choice inferInstance : «PS-».model.Error)"
   _, _ -> Nothing
 
 -- | Lean terms for foreign functions, by the name PureScript gives them.
@@ -431,6 +433,16 @@ foreignModel (QName home name) = case home, name of
   "Data.String.CodeUnits", "fromCharArray" -> Just "(fun s : _root_.List _root_.UInt16 => s)"
   "Effect", "pureE" -> Just "«PS-».model.pureE"
   "Effect", "bindE" -> Just "«PS-».model.bindE"
+  "Effect", "forE" -> model "forE"
+  "Effect", "foreachE" -> model "foreachE"
+  "Effect.Exception", "throwException" -> model "throwException"
+  "Effect.Exception", "catchException" -> model "catchException"
+  "Effect.Aff", "_pure" -> model "pureE"
+  "Effect.Aff", "_map" -> model "mapE"
+  "Effect.Aff", "_bind" -> model "bindE"
+  "Effect.Aff", "_throwError" -> model "throwE"
+  "Effect.Aff", "_catchError" -> model "catchE"
+  "Effect.Aff", "_liftEffect" -> model "liftE"
   _, _ -> Nothing
   where
   model called = Just ("«PS-».model." <> called)
@@ -506,6 +518,16 @@ shortcut (QName _ member) (QName home instance_) args = case instance_ of
     "tt" -> constant "true"
     "ff" -> constant "false"
     _ -> Nothing
+  "monadThrowAff" | home == "Effect.Aff" -> effect
+  "monadErrorAff" | home == "Effect.Aff" -> effect
+  "monadEffectAff" | home == "Effect.Aff" -> effect
+  -- Lean only accepts a program that may run forever if it can see these.
+  "functorEffect" | home == "Effect" -> effect
+  "applicativeEffect" | home == "Effect" -> effect
+  "bindEffect" | home == "Effect" -> effect
+  "functorAff" | home == "Effect.Aff" -> effect
+  "applicativeAff" | home == "Effect.Aff" -> effect
+  "bindAff" | home == "Effect.Aff" -> effect
   "categoryFn" | home == "Control.Category", member == "identity" -> case Array.uncons args of
     Nothing -> Just "(fun x => x)"
     Just { head, tail } -> Just (if Array.null tail then head else "(" <> joinWith " " (Array.cons head tail) <> ")")
@@ -513,6 +535,14 @@ shortcut (QName _ member) (QName home instance_) args = case instance_ of
     Just (if Array.null args then "_root_.Function.comp" else "(_root_.Function.comp " <> joinWith " " args <> ")")
   _ -> Nothing
   where
+  effect = case member of
+    "map" -> prefix "«PS-».model.mapE"
+    "pure" -> prefix "«PS-».model.pureE"
+    "bind" -> prefix "«PS-».model.bindE"
+    "throwError" -> prefix "«PS-».model.throwE"
+    "catchError" -> prefix "«PS-».model.catchE"
+    "liftEffect" -> prefix "«PS-».model.liftE"
+    _ -> Nothing
   equality = case member of
     "eq" -> decided "="
     "notEq" -> decided "≠"

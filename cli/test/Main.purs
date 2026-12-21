@@ -76,7 +76,8 @@ bogusFails r =
   where
   failedModules = nub (map (fromMaybe "" <<< flip Array.index 1 <<< String.split (String.Pattern ".")) r.failed)
   modules =
-    [ "Arrays"
+    [ "Affs"
+    , "Arrays"
     , "BigProduct"
     , "Circular"
     , "CircularPair"

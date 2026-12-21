@@ -2,13 +2,17 @@ package:
   name: prove-examples
   description: Theorems that hold, and the code they are about
   dependencies:
+    - aff
     - arrays
     - console
     - effect
     - either
+    - exceptions
     - lists
     - maybe
     - prelude
     - prove
     - strings
+    - tailrec
+    - transformers
     - tuples
