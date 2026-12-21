@@ -5,8 +5,10 @@ package:
     - arrays
     - console
     - effect
+    - integers
     - lists
     - maybe
     - prelude
     - prove
+    - strings
     - unsafe-coerce

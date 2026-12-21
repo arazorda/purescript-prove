@@ -2,7 +2,7 @@ module Test.Main (main) where
 
 import Prelude
 
-import Data.Array (all, concatMap, filter, mapMaybe, nub, null, (\\))
+import Data.Array (all, concat, filter, mapMaybe, nub, null, (\\))
 import Data.Array as Array
 import Data.Int as Int
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -12,90 +12,97 @@ import Data.Traversable (for, for_)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Console (log)
-import Effect.Exception (throw)
+import Edges.Numbers.Proofs as EdgesOfNumbers
 import Edges.Proofs as Edges
+import Edges.Strings.Proofs as EdgesOfStrings
 import Features.Proofs as Features
 import Library.Proofs as Library
 import Loops.Proofs as Loops
 import Node.Encoding (Encoding(..))
-import Node.FS.Sync (readTextFile, writeTextFile)
+import Node.FS.Perms (mkPerms, all) as Perms
+import Node.FS.Sync (mkdir', readTextFile, writeTextFile)
 import Node.Process as Process
 import Numbers.Proofs as Numbers
 import PursProve.CoreFn (QName(..))
 import PursProve.Lean (foreignModel, header)
-import PursProve.Run (run)
+import PursProve.Run (Command, Result, runAll)
+import Records.Classes as Records
 import Sorting.Proofs as Sorting
 
 main :: Effect Unit
 main = do
-  results <- for
-    [ Tuple "every example is proved" examplesHold
-    , Tuple "every bogus theorem is rejected" bogusFails
-    , Tuple "what is proved about the examples is true in JavaScript" factsHold
-    , Tuple "the model of Int agrees with JavaScript" intModel
-    ]
-    \(Tuple name test) -> do
-      problems <- test
-      log ((if null problems then "ok    " else "FAIL  ") <> name)
-      for_ problems \p -> log ("      " <> p)
-      pure (null problems)
-  unless (all identity results) (Process.exit' 1)
-
--- | Each test returns its problems.
-type Test = Effect (Array String)
-
-prove :: String -> Effect { status :: Int, proved :: Array String, failed :: Array String, text :: String }
-prove package = do
-  r <- run "node" [ "bin/purs-prove.js", "-p", package, "--output", ".purs-prove/test-" <> package ]
+  int <- intModel
   let
-    lines = String.split (String.Pattern "\n") r.stdout
-    named prefix = mapMaybe (String.stripPrefix (String.Pattern prefix)) lines
-  pure { status: r.status, proved: named "PROVED  ", failed: named "FAILED  ", text: r.stdout <> r.stderr }
-
-examplesHold :: Test
-examplesHold = do
-  r <- prove "prove-examples"
-  pure
-    if r.status == 0 && null r.failed && Array.length r.proved > 20 then []
-    else [ r.text ]
-
-bogusFails :: Test
-bogusFails = do
-  r <- prove "prove-bogus"
-  let
-    modules =
-      [ "Arrays"
-      , "BigProduct"
-      , "Circular"
-      , "CircularPair"
-      , "Coerced"
-      , "Conjured"
-      , "DivOverflow"
-      , "Effects"
-      , "Endless"
-      , "FalseLaw"
-      , "Foreign"
-      , "ForeignType"
-      , "Hidden"
-      , "Lawless"
-      , "Leaning"
-      , "Loops"
-      , "LostElement"
-      , "Numbers"
-      , "Private"
-      , "Records"
-      , "SelfReference"
-      , "WrapAround"
+    slow =
+      [ { name: "every example is proved", command: prove "prove-examples", problems: examplesHold <<< verdict }
+      , { name: "every bogus theorem is rejected", command: prove "prove-bogus", problems: bogusFails <<< verdict }
+      , { name: "the model of Int agrees with JavaScript", command: int.command, problems: int.problems }
+      , { name: "the other models agree with JavaScript on random inputs"
+        , command: { program: "node", args: [ "--no-warnings", "cli/test/models.mjs" ] }
+        , problems: \r -> filter (_ /= "") (String.split (String.Pattern "\n") (r.stdout <> r.stderr))
+        }
       ]
-    failedModules = nub (map (fromMaybe "" <<< flip Array.index 1 <<< String.split (String.Pattern ".")) r.failed)
-  pure
-    ( (if r.status == 1 then [] else [ "exit status " <> show r.status <> "\n" <> r.text ])
-        <> map (_ <> " was proved") ((r.proved \\ [ "Bogus.Private.visible", "Bogus.Conjured.vacuous", "Bogus.Loops.fromNever" ]))
-        <> map (_ <> " wasn't reported") (modules \\ failedModules)
-    )
+  facts <- report "what is proved about the examples is true in JavaScript" factsHold
+  runAll (map _.command slow) \results -> do
+    oks <- for (Array.zip slow results) \(Tuple test r) -> report test.name (test.problems r)
+    unless (facts && all identity oks) (Process.exit' 1)
 
-factsHold :: Test
-factsHold = pure (mapMaybe (\(Tuple name fact) -> if fact then Nothing else Just (name <> " is false")) facts)
+report :: String -> Array String -> Effect Boolean
+report name problems = do
+  log ((if null problems then "ok    " else "FAIL  ") <> name)
+  for_ problems \p -> log ("      " <> p)
+  pure (null problems)
+
+prove :: String -> Command
+prove package = { program: "node", args: [ "bin/purs-prove.js", "-p", package, "--output", ".purs-prove/test-" <> package ] }
+
+type Verdict = { status :: Int, proved :: Array String, failed :: Array String, text :: String }
+
+verdict :: Result -> Verdict
+verdict r = { status: r.status, proved: named "PROVED  ", failed: named "FAILED  ", text: r.stdout <> r.stderr }
+  where
+  named prefix = mapMaybe (String.stripPrefix (String.Pattern prefix)) (String.split (String.Pattern "\n") r.stdout)
+
+examplesHold :: Verdict -> Array String
+examplesHold r =
+  if r.status == 0 && null r.failed && Array.length r.proved > 20 then []
+  else [ r.text ]
+
+bogusFails :: Verdict -> Array String
+bogusFails r =
+  (if r.status == 1 then [] else [ "exit status " <> show r.status <> "\n" <> r.text ])
+    <> map (_ <> " was proved") (r.proved \\ [ "Bogus.Private.visible", "Bogus.Conjured.vacuous", "Bogus.Loops.fromNever" ])
+    <> map (_ <> " wasn't reported") (modules \\ failedModules)
+  where
+  failedModules = nub (map (fromMaybe "" <<< flip Array.index 1 <<< String.split (String.Pattern ".")) r.failed)
+  modules =
+    [ "Arrays"
+    , "BigProduct"
+    , "Circular"
+    , "CircularPair"
+    , "Coerced"
+    , "Conjured"
+    , "DivOverflow"
+    , "Effects"
+    , "Endless"
+    , "FalseLaw"
+    , "Foreign"
+    , "ForeignType"
+    , "Hidden"
+    , "Lawless"
+    , "Leaning"
+    , "Loops"
+    , "LostElement"
+    , "Numbers"
+    , "Private"
+    , "Records"
+    , "SelfReference"
+    , "Strings"
+    , "WrapAround"
+    ]
+
+factsHold :: Array String
+factsHold = mapMaybe (\(Tuple name fact) -> if fact then Nothing else Just (name <> " is false")) facts
   where
   facts =
     [ Tuple "casesFallThrough" Features.casesFallThrough
@@ -110,35 +117,50 @@ factsHold = pure (mapMaybe (\(Tuple name fact) -> if fact then Nothing else Just
     , Tuple "strings" Edges.strings
     , Tuple "numbers" Edges.numbers
     , Tuple "rounding" Numbers.rounding
+    , Tuple "searching" EdgesOfStrings.searching
+    , Tuple "splitting" EdgesOfStrings.splitting
+    , Tuple "replacing" EdgesOfStrings.replacing
+    , Tuple "points" EdgesOfStrings.points
+    , Tuple "characters" EdgesOfStrings.characters
+    , Tuple "shown" EdgesOfStrings.shown
+    , Tuple "ints" EdgesOfNumbers.ints
+    , Tuple "bits" EdgesOfNumbers.bits
+    , Tuple "rounding" EdgesOfNumbers.rounding
+    , Tuple "converting" EdgesOfNumbers.converting
+    , Tuple "sorting" EdgesOfNumbers.sorting
+    , Tuple "more" EdgesOfNumbers.more
     , Tuple "loops" Loops.loops
     , Tuple "arrays" Library.arrays
     , Tuple "lists" Library.lists
     , Tuple "sorting" Sorting.sorting
+    , Tuple "classes" Records.classes
     ]
 
 -- | Runs each modelled operation in Lean and in JavaScript on the values where
 -- | they are most likely to differ.
-intModel :: Test
-intModel = concatMap identity <$> for operations \op -> do
-  model <- case foreignModel op.name of
-    Just m -> pure m
-    Nothing -> throw "missing model"
-  let
-    cases = filter op.known pairs
-    file = ".purs-prove/IntModel.lean"
-    term { x, y } = "(" <> model <> " (" <> show x <> ") (" <> show y <> "))"
-  writeTextFile UTF8 file
-    (String.joinWith "\n" (header <> [ "#eval IO.println (toString [" <> String.joinWith ", " (map term cases) <> "])" ]))
+intModel :: Effect { command :: Command, problems :: Result -> Array String }
+intModel = do
   toolchain <- String.trim <$> readTextFile UTF8 "lean-toolchain"
-  r <- run "elan" [ "run", toolchain, "lean", file ]
-  let
-    lean = String.split (String.Pattern ", ") (String.replaceAll (String.Pattern "[") (String.Replacement "") (String.replaceAll (String.Pattern "]") (String.Replacement "") (String.trim r.stdout)))
-    js = map (\{ x, y } -> op.js x y) cases
-  pure
-    if Array.length lean /= Array.length js then [ "Lean said: " <> String.take 500 (r.stdout <> r.stderr) ]
-    else Array.zipWith Tuple cases (Array.zipWith Tuple lean js) # mapMaybe \(Tuple { x, y } (Tuple l j)) ->
-      if l == j then Nothing else Just (op.label <> " " <> show x <> " " <> show y <> ": Lean " <> l <> ", JavaScript " <> j)
+  mkdir' ".purs-prove" { recursive: true, mode: Perms.mkPerms Perms.all Perms.all Perms.all }
+  writeTextFile UTF8 file (String.joinWith "\n" (header <> map evaluate operations))
+  pure { command: { program: "elan", args: [ "run", toolchain, "lean", file ] }, problems }
   where
+  file = ".purs-prove/IntModel.lean"
+  evaluate op = "#eval IO.println (toString [" <> String.joinWith ", " (map (\{ x, y } -> "(" <> fromMaybe "missing" (foreignModel op.name) <> " (" <> show x <> ") (" <> show y <> "))") (filter op.known pairs)) <> "])"
+  problems r =
+    if Array.length answers /= Array.length operations then [ "Lean said: " <> String.take 500 (r.stdout <> r.stderr) ]
+    else concat (Array.zipWith compared operations answers)
+    where
+    answers = filter (_ /= "") (String.split (String.Pattern "\n") r.stdout)
+  compared op answer =
+    let
+      cases = filter op.known pairs
+      lean = String.split (String.Pattern ", ") (String.replaceAll (String.Pattern "[") (String.Replacement "") (String.replaceAll (String.Pattern "]") (String.Replacement "") answer))
+      js = map (\{ x, y } -> op.js x y) cases
+    in
+      if Array.length lean /= Array.length js then [ op.label <> ": " <> String.take 500 answer ]
+      else Array.zipWith Tuple cases (Array.zipWith Tuple lean js) # mapMaybe \(Tuple { x, y } (Tuple l j)) ->
+        if l == j then Nothing else Just (op.label <> " " <> show x <> " " <> show y <> ": Lean " <> l <> ", JavaScript " <> j)
   values = [ 0, 1, -1, 2, -2, 3, -3, 7, -7, 10, 46341, 65536, -65536, 94906267, 2147483646, 2147483647, -2147483647, bottom ]
   pairs = { x: _, y: _ } <$> values <*> values
   everywhere _ = true

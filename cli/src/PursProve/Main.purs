@@ -98,8 +98,9 @@ check options = do
   if null theorems then throw "No theorems found"
   else do
     let output = translate loaded.modules theorems
-    makeFolder ".purs-prove"
-    let file = ".purs-prove/Proofs.lean"
+    let folder = workFolder options
+    makeFolder folder
+    let file = Path.concat [ folder, "Proofs.lean" ]
     writeTextFile UTF8 file (program theorems output)
     stdout <- runLean file
     case judge theorems output stdout of
@@ -140,7 +141,7 @@ compiler options globs = run "purs" ([ "compile", "--codegen", "corefn,docs", "-
 openUp :: Options -> Array String -> { modules :: Loaded, roots :: Array String } -> Effect { modules :: Loaded, roots :: Array String }
 openUp options globs first = go [] first
   where
-  folder = ".purs-prove/open"
+  folder = Path.concat [ workFolder options, "open" ]
   go done loaded = do
     let
       theorems = map _.name (concatMap theoremsIn (Array.fromFoldable (Map.values (Map.filterKeys (flip elem (options.modules <> loaded.roots)) loaded.modules))))
@@ -176,6 +177,10 @@ openUp options globs first = go [] first
     present <- exists file
     old <- if present then Just <$> readTextFile UTF8 file else pure Nothing
     when (old /= Just text) (writeTextFile UTF8 file text)
+
+-- | Next to the compiled modules, so that checks of different packages don't mix.
+workFolder :: Options -> String
+workFolder options = Path.concat [ options.output, ".prove" ]
 
 makeFolder :: String -> Effect Unit
 makeFolder folder = mkdir' folder { recursive: true, mode: Perms.mkPerms Perms.all Perms.all Perms.all }

@@ -5,12 +5,12 @@
 -- | `cli/test` runs these against the JavaScript they describe.
 module PursProve.Lean
   ( foreignModel
+  , foreignNeeds
   , foreignType
   , foreignValue
   , header
   , helpers
   , laws
-  , modelsIn
   , quote
   , root
   , shortcut
@@ -26,6 +26,7 @@ import Data.Maybe (Maybe(..))
 import Data.String (Pattern(..), contains, joinWith, split)
 import Data.String.CodeUnits (toCharArray)
 import PursProve.CoreFn (QName(..))
+import PursProve.Models (libraryModels)
 
 -- | Quoted names can't clash with Lean keywords. PureScript names never contain `»`.
 quote :: String -> String
@@ -247,128 +248,6 @@ elab "ps_loop " names:ident+ : tactic => withMainContext do
   evalTactic (← `(tactic| fun_induction $f $args*))
 """
 
--- | What Prelude, arrays and strings do in JavaScript.
-libraryModels :: String
-libraryModels =
-  """opaque «PS-».model.World.spec : NonemptyType.{0}
-opaque «PS-».model.Thrown.spec : NonemptyType.{0}
-instance : Nonempty «PS-».model.World.spec.type := «PS-».model.World.spec.property
-instance : Nonempty «PS-».model.Thrown.spec.type := «PS-».model.Thrown.spec.property
--- Running an effect changes the world, and ends in a value or an exception.
-abbrev «PS-».model.Effect (A : Type) : Type :=
-  «PS-».model.World.spec.type → Except «PS-».model.Thrown.spec.type A × «PS-».model.World.spec.type
-def «PS-».model.pureE {A : Type} (a : A) : «PS-».model.Effect A := fun w => (.ok a, w)
-def «PS-».model.bindE {A B : Type} (m : «PS-».model.Effect A) (f : A → «PS-».model.Effect B) : «PS-».model.Effect B :=
-  fun w => match m w with
-    | (.ok a, w') => f a w'
-    | (.error e, w') => (.error e, w')
-theorem «PS-».model.pureE_bindE {A B : Type} (a : A) (f : A → «PS-».model.Effect B) :
-    «PS-».model.bindE («PS-».model.pureE a) f = f a := rfl
-theorem «PS-».model.bindE_pureE {A : Type} (m : «PS-».model.Effect A) : «PS-».model.bindE m «PS-».model.pureE = m := by
-  funext w; simp only [«PS-».model.bindE, «PS-».model.pureE]; split <;> (symm; assumption)
-theorem «PS-».model.bindE_pureE' {A : Type} (m : «PS-».model.Effect A) :
-    «PS-».model.bindE m (fun a => «PS-».model.pureE a) = m := «PS-».model.bindE_pureE m
-theorem «PS-».model.bindE_bindE {A B C : Type} (m : «PS-».model.Effect A) (f : A → «PS-».model.Effect B) (g : B → «PS-».model.Effect C) :
-    «PS-».model.bindE («PS-».model.bindE m f) g = «PS-».model.bindE m (fun a => «PS-».model.bindE (f a) g) := by
-  funext w; simp only [«PS-».model.bindE]; rcases m w with ⟨r, w'⟩; cases r <;> rfl
--- Shows that two types are the same but for newtypes, which the compiler has checked
--- but doesn't explain.
-structure «PS-».model.Same (A B : Type) : Type where
-  to : A → B
-  back : B → A
-def «PS-».model.Same.refl (A : Type) : «PS-».model.Same A A := ⟨fun x => x, fun x => x⟩
-def «PS-».model.Same.symm {A B : Type} (s : «PS-».model.Same A B) : «PS-».model.Same B A := ⟨s.back, s.to⟩
-def «PS-».model.Same.function {A B C D : Type} (s : «PS-».model.Same A B) (t : «PS-».model.Same C D) : «PS-».model.Same (A → C) (B → D) :=
-  ⟨fun f x => t.to (f (s.back x)), fun f x => t.back (f (s.to x))⟩
-def «PS-».model.Same.array {A B : Type} (s : «PS-».model.Same A B) : «PS-».model.Same (List A) (List B) :=
-  ⟨List.map s.to, List.map s.back⟩
-def «PS-».model.coerce {A B : Type} (s : «PS-».model.Same A B) (x : A) : B := s.to x
-open Lean Meta Elab Tactic in
-elab "ps_newtype" : tactic => withMainContext do
-  for d in ← getLCtx do
-    if let .const (.str _ "Newtype$Dict") _ := (← whnfR d.type).getAppFn then
-      for back in [false, true] do
-        let before ← saveState
-        try
-          let same ← mkAppM' (← mkProjection d.toExpr `«Coercible0») #[mkConst ``Unit.unit]
-          let g ← getMainGoal
-          let proof ← if back then mkAppM ``«PS-».model.Same.symm #[same] else pure same
-          unless ← isDefEq (← g.getType) (← inferType proof) do throwError "another newtype"
-          g.assign proof
-          replaceMainGoal []
-          return
-        catch _ => before.restore
-  throwError "no newtype"
-syntax "ps_undefined" : tactic
-macro_rules | `(tactic| ps_undefined) => `(tactic| first
-  | exact ()
-  | exact «PS-».model.Same.refl _
-  | assumption
-  | exact «PS-».model.Same.symm (by assumption)
-  | ps_newtype
-  | (refine «PS-».model.Same.function ?_ ?_ <;> ps_undefined)
-  | (refine «PS-».model.Same.array ?_; ps_undefined)
-  | (refine ⟨fun _ => ?_⟩; ps_undefined))
-def «PS-».model.traverseArray {M : Type → Type} {A B : Type} (apply : {X Y : Type} → M (X → Y) → M X → M Y)
-    (map : {X Y : Type} → (X → Y) → M X → M Y) (pure : {X : Type} → X → M X) (f : A → M B) (xs : List A) : M (List B) :=
-  match h : xs with
-  | [] => pure []
-  | [a] => map (fun a => [a]) (f a)
-  | [a, b] => apply (map (fun a b => [a, b]) (f a)) (f b)
-  | [a, b, c] => apply (apply (map (fun a b c => [a, b, c]) (f a)) (f b)) (f c)
-  | _ :: _ :: _ :: _ :: _ =>
-    apply (map (fun xs ys => xs ++ ys) («PS-».model.traverseArray apply map pure f (xs.take (xs.length / 4 * 2))))
-      («PS-».model.traverseArray apply map pure f (xs.drop (xs.length / 4 * 2)))
-termination_by xs.length
-decreasing_by all_goals (simp only [h, List.length_take, List.length_drop, List.length_cons]; omega)
-def «PS-».model.arrayInsertAt {A B : Type} (just : List A → B) (nothing : B) (i : Int32) (x : A) (xs : List A) : B :=
-  if i < 0 ∨ xs.length < i.toInt.toNat then nothing else just (xs.take i.toInt.toNat ++ x :: xs.drop i.toInt.toNat)
-def «PS-».model.arrayDeleteAt {A B : Type} (just : List A → B) (nothing : B) (i : Int32) (xs : List A) : B :=
-  if i < 0 ∨ xs.length ≤ i.toInt.toNat then nothing else just (xs.eraseIdx i.toInt.toNat)
-def «PS-».model.arrayUpdateAt {A B : Type} (just : List A → B) (nothing : B) (i : Int32) (x : A) (xs : List A) : B :=
-  if i < 0 ∨ xs.length ≤ i.toInt.toNat then nothing else just (xs.set i.toInt.toNat x)
-def «PS-».model.arrayFindIndex {A B : Type} (just : Int32 → B) (nothing : B) (f : A → Bool) (xs : List A) : B :=
-  match xs.findIdx? f with
-    | some i => just (Int32.ofNat i)
-    | none => nothing
-def «PS-».model.eqArray {A : Type} (f : A → A → Bool) (xs ys : List A) : Bool := match xs, ys with
-  | [], [] => true
-  | x :: xs, y :: ys => f x y && «PS-».model.eqArray f xs ys
-  | _, _ => false
-def «PS-».model.ordArray {A : Type} (f : A → A → Int32) (xs ys : List A) : Int32 := match xs, ys with
-  | [], [] => 0
-  | _ :: _, [] => -1
-  | [], _ :: _ => 1
-  | x :: xs, y :: ys => if f x y = 0 then «PS-».model.ordArray f xs ys else f x y
-def «PS-».model.arrayLength {A : Type} (xs : List A) : Int32 := Int32.ofNat xs.length
-def «PS-».model.arrayIndex {A B : Type} (just : A → B) (nothing : B) (xs : List A) (i : Int32) : B :=
-  if i < 0 then nothing else match xs[i.toInt.toNat]? with
-    | some x => just x
-    | none => nothing
-def «PS-».model.arrayUncons {A B : Type} (empty : Unit → B) (next : A → List A → B) (xs : List A) : B := match xs with
-  | [] => empty ()
-  | x :: xs => next x xs
-def «PS-».model.arrayRange (i j : Int32) : List Int32 :=
-  if i ≤ j then (List.range ((j.toInt - i.toInt).toNat + 1)).map (fun n : Nat => Int32.ofInt (i.toInt + n))
-  else (List.range ((i.toInt - j.toInt).toNat + 1)).map (fun n : Nat => Int32.ofInt (i.toInt - n))
-def «PS-».model.arrayReplicate {A : Type} (n : Int32) (x : A) : List A := List.replicate n.toInt.toNat x
-def «PS-».model.arraySlice {A : Type} (i j : Int32) (xs : List A) : List A :=
-  let at_ (k : Int32) : Nat := if k < 0 then (xs.length + k.toInt).toNat else k.toInt.toNat
-  (xs.take (at_ j)).drop (at_ i)
-def «PS-».model.showInt (n : Int32) : List UInt16 := (toString n.toInt).toList.map (fun c => c.toNat.toUInt16)
-def «PS-».model.arrayMapWithIndex {A B : Type} (f : Int32 → A → B) (xs : List A) : List B :=
-  xs.mapIdx (fun i x => f (Int32.ofNat i) x)
--- The compiler turns these into JavaScript operators, which treat NaN and -0.0
--- unlike the definitions in Prelude, so nothing is assumed about them there.
-opaque «PS-».model.numberUnclear : Float → Float → Bool
-opaque «PS-».model.numberNegated : Float → Float
-def «PS-».model.numberGreater (x y : Float) : Bool :=
-  if x == x && y == y then decide (y < x) else «PS-».model.numberUnclear x y
-def «PS-».model.numberGreaterOrEqual (x y : Float) : Bool :=
-  if x == x && y == y then decide (y ≤ x) else «PS-».model.numberUnclear x y
-def «PS-».model.numberNegate (x : Float) : Float := if x == 0.0 then «PS-».model.numberNegated x else 0.0 - x
-"""
-
 -- | How things behave that come with these definitions.
 laws :: Array String -> Array String
 laws defs = effects <> coercions
@@ -382,34 +261,6 @@ helpers defs =
   if any (\m -> elem (root <> "model." <> m) defs) [ "div", "mod" ] then
     [ "= " <> root <> "model.div_toInt", "= " <> root <> "model.mod_toInt", "_root_.Int32.lt_iff_toInt_lt", "_root_.Int32.le_iff_toInt_le" ]
   else []
-
--- | The models a piece of Lean uses, which its proof has to unfold.
-modelsIn :: String -> Array String
-modelsIn text = Array.filter (\m -> contains (Pattern m) text) $ map (\m -> root <> "model." <> m)
-  [ "mul"
-  , "div"
-  , "mod"
-  , "degree"
-  , "traverseArray"
-  , "arrayInsertAt"
-  , "arrayDeleteAt"
-  , "arrayUpdateAt"
-  , "arrayFindIndex"
-  , "coerce"
-  , "eqArray"
-  , "ordArray"
-  , "arrayLength"
-  , "arrayIndex"
-  , "arrayUncons"
-  , "arrayRange"
-  , "arrayReplicate"
-  , "showInt"
-  , "arraySlice"
-  , "arrayMapWithIndex"
-  , "numberGreater"
-  , "numberGreaterOrEqual"
-  , "numberNegate"
-  ]
 
 foreignType :: QName -> Maybe String
 foreignType (QName home name) = case home, name of
@@ -501,6 +352,77 @@ foreignModel (QName home name) = case home, name of
   "Data.Array", "allImpl" -> Just "(fun f xs => _root_.List.all xs f)"
   -- Written with a mutable copy.
   "Data.Array", "snoc" -> Just "(fun xs x => xs ++ [x])"
+  "Data.Array", "sortByImpl" -> model "arraySort"
+  "Data.Array", "partitionImpl" -> Just "(fun f xs => ({ «no» := _root_.List.filter (fun x => !(f x)) xs, «yes» := _root_.List.filter f xs } : «PS-».«{no, yes}» _ _))"
+  "Data.Array", "findMapImpl" -> model "arrayFindMap"
+  "Data.Array", "findLastIndexImpl" -> model "arrayFindLastIndex"
+  "Data.Array", "scanlImpl" -> model "arrayScanl"
+  "Data.Array", "scanrImpl" -> model "arrayScanr"
+  "Data.Array", "fromFoldableImpl" -> model "arrayFromFoldable"
+  -- Not foreign, but it looks up the index without checking it.
+  "Data.Array", "find" -> Just "(fun f xs => match _root_.List.find? f xs with | some x => «PS-».«Data».«Maybe».«Maybe».«Just» x | none => «PS-».«Data».«Maybe».«Maybe».«Nothing»)"
+  -- Not foreign either, but this one crashes if it finds nothing where it just did.
+  "Data.Array", "deleteBy" -> model "arrayDeleteBy"
+  -- These change arrays in place, out of sight.
+  "Data.Array", "nubByEq" -> model "arrayNubByEq"
+  "Data.Array", "nubBy" -> Just "(«PS-».model.arrayNubBy (fun o => match o with | «PS-».«Data».«Ordering».«Ordering».«GT» => 1 | «PS-».«Data».«Ordering».«Ordering».«EQ» => 0 | «PS-».«Data».«Ordering».«Ordering».«LT» => -1))"
+  "Data.Array", "groupBy" -> model "arrayGroupBy"
+  "Data.Array", "intersperse" -> model "arrayIntersperse"
+  "Data.String.Common", "replace" -> model "stringReplace"
+  "Data.String.Common", "replaceAll" -> model "stringReplaceAll"
+  "Data.String.Common", "split" -> model "stringSplit"
+  "Data.String.Common", "trim" -> model "stringTrim"
+  "Data.String.Common", "joinWith" -> model "stringJoin"
+  "Data.String.Unsafe", "charAt" -> model "charAtUnsafe"
+  "Data.String.Unsafe", "char" -> model "charOnly"
+  "Data.String.CodeUnits", "_charAt" -> model "charAt"
+  "Data.String.CodeUnits", "_toChar" -> model "toChar"
+  "Data.String.CodeUnits", "countPrefix" -> model "stringCountPrefix"
+  "Data.String.CodeUnits", "_indexOf" -> model "stringIndexOf"
+  "Data.String.CodeUnits", "_indexOfStartingAt" -> model "stringIndexOfFrom"
+  "Data.String.CodeUnits", "_lastIndexOf" -> model "stringLastIndexOf"
+  "Data.String.CodeUnits", "_lastIndexOfStartingAt" -> model "stringLastIndexOfFrom"
+  "Data.String.CodeUnits", "slice" -> model "arraySlice"
+  "Data.String.CodeUnits", "splitAt" -> Just "(fun (i : _root_.Int32) (s : _root_.List _root_.UInt16) => ({ «after» := _root_.List.drop i.toInt.toNat s, «before» := _root_.List.take i.toInt.toNat s } : «PS-».«{after, before}» _ _))"
+  -- These take a fallback for old engines first. Node only uses the ones for `singleton`.
+  "Data.String.CodePoints", "_singleton" -> Just "(fun singleton => singleton)"
+  "Data.String.CodePoints", "_fromCodePointArray" -> Just "(fun singleton xs => _root_.List.flatMap singleton xs)"
+  "Data.String.CodePoints", "_toCodePointArray" -> Just "(fun at0 s => _root_.List.map at0 («PS-».model.stringPoints s))"
+  "Data.String.CodePoints", "_codePointAt" -> model "pointAt"
+  "Data.String.CodePoints", "_countPrefix" -> model "pointCountPrefix"
+  "Data.String.CodePoints", "_take" -> model "pointTake"
+  "Data.String.CodePoints", "_unsafeCodePointAt0" -> model "pointAt0"
+  "Data.Enum", "toCharCode" -> Just "(fun c : _root_.UInt16 => _root_.Int32.ofNat c.toNat)"
+  "Data.Enum", "fromCharCode" -> Just "(fun n : _root_.Int32 => n.toUInt32.toUInt16)"
+  "Data.Show", "showCharImpl" -> model "showChar"
+  "Data.Show", "showStringImpl" -> model "showString"
+  "Data.Show", "showArrayImpl" -> model "showArray"
+  "Data.Show.Generic", "intercalate" -> model "stringJoin"
+  "Data.Int", "toNumber" -> model "toNumber"
+  "Data.Int", "fromNumberImpl" -> model "fromNumber"
+  "Data.Int", "quot" -> model "quot"
+  "Data.Int", "rem" -> model "rem"
+  "Data.Int", "pow" -> model "pow"
+  "Data.Int", "toStringAs" -> model "showIntAs"
+  "Data.Int", "fromStringAsImpl" -> model "fromStringAs"
+  "Data.Int.Bits", "and" -> Just "(fun x y : _root_.Int32 => x &&& y)"
+  "Data.Int.Bits", "or" -> Just "(fun x y : _root_.Int32 => x ||| y)"
+  "Data.Int.Bits", "xor" -> Just "(fun x y : _root_.Int32 => x ^^^ y)"
+  "Data.Int.Bits", "shl" -> Just "(fun x y : _root_.Int32 => x <<< y)"
+  "Data.Int.Bits", "shr" -> Just "(fun x y : _root_.Int32 => x >>> y)"
+  "Data.Int.Bits", "zshr" -> model "zshr"
+  "Data.Int.Bits", "complement" -> Just "(fun x : _root_.Int32 => ~~~x)"
+  "Data.Number", "nan" -> Just "((0.0 : _root_.Float) / 0.0)"
+  "Data.Number", "infinity" -> Just "((1.0 : _root_.Float) / 0.0)"
+  "Data.Number", "isNaN" -> Just "(fun x : _root_.Float => !(x == x))"
+  "Data.Number", "isFinite" -> Just "(fun x : _root_.Float => x - x == 0.0)"
+  "Data.Number", "abs" -> Just "(fun x : _root_.Float => x.abs)"
+  "Data.Number", "sqrt" -> Just "(fun x : _root_.Float => x.sqrt)"
+  "Data.Number", "floor" -> model "numberFloor"
+  "Data.Number", "ceil" -> model "numberCeil"
+  "Data.Number", "trunc" -> model "numberTrunc"
+  "Data.Number", "round" -> model "numberRound"
+  "Partial.Unsafe", "unsafePartial" -> Just "(fun f => f ())"
   "Data.String.CodeUnits", "length" -> Just "«PS-».model.arrayLength"
   "Data.String.CodeUnits", "take" -> Just "(fun (n : _root_.Int32) (s : _root_.List _root_.UInt16) => _root_.List.take n.toInt.toNat s)"
   "Data.String.CodeUnits", "drop" -> Just "(fun (n : _root_.Int32) (s : _root_.List _root_.UInt16) => _root_.List.drop n.toInt.toNat s)"
@@ -511,7 +433,21 @@ foreignModel (QName home name) = case home, name of
   "Effect", "bindE" -> Just "«PS-».model.bindE"
   _, _ -> Nothing
   where
+  model called = Just ("«PS-».model." <> called)
   eq t = "(fun x y : " <> t <> " => _root_.Decidable.decide (x = y))"
+
+-- | The records and types that those terms mention, and how many arguments they
+-- | leave out from the start.
+foreignNeeds :: QName -> { records :: Array (Array String), types :: Array QName, skips :: Int }
+foreignNeeds (QName home name) = case home, name of
+  "Data.Array", "partitionImpl" -> none { records = [ [ "no", "yes" ] ] }
+  "Data.Array", "find" -> none { types = [ QName "Data.Maybe" "Maybe" ] }
+  "Data.Array", "nubBy" -> none { types = [ QName "Data.Ordering" "Ordering" ] }
+  "Data.String.CodeUnits", "splitAt" -> none { records = [ [ "after", "before" ] ] }
+  "Data.String.CodePoints", _ | elem name [ "_toCodePointArray", "_codePointAt", "_countPrefix", "_take", "_unsafeCodePointAt0" ] -> none { skips = 1 }
+  _, _ -> none
+  where
+  none = { records: [], types: [], skips: 0 }
 
 -- | A class member (or a function built on one) used at a known instance reads
 -- | better as the operation itself, and Lean's automation knows it natively.

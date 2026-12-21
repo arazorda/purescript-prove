@@ -40,7 +40,9 @@ import PursProve.Elaborate (Definition, closeRows, elaborate)
 import PursProve.Env (Env, Loaded, Sig, classFields, constructorOf, dataDecl, fn, foralls, lookupIn, lookupSig, mkEnv, normalType, splitArrows, substType, typeGroup, typeSpine)
 import PursProve.Expr (abstract, applyTo, beta, freeLocals, globals, mentions, rewrite, rewriteOnce, settle, spine, substitute)
 import PursProve.Known (known)
-import PursProve.Lean (foreignModel, foreignType, foreignValue, helpers, laws, modelsIn, quote, root, shortcut, stringLit)
+import PursProve.Lean (foreignModel, foreignNeeds, foreignType, foreignValue, helpers, laws, quote, root, shortcut, stringLit)
+import PursProve.RecordInstances as RecordInstances
+import PursProve.Models (equationsFor, modelsIn)
 import PursProve.Measure (Measure(..), Param, helpersOf, isStructural, measures)
 
 -- | Where a line of Lean came from, to report its errors there.
@@ -135,7 +137,7 @@ translate modules theorems =
   }
   where
   Tuple results final = runState (traverse (\t -> runExceptT (need (ValueNode t.name))) theorems)
-    { env: mkEnv modules, status: Map.empty, lines: [], uses: Set.empty, types: [], assumed: [], looping: Set.empty, equations: Map.empty, inner: Set.empty, remember: false, shrinking: Map.empty }
+    { env: mkEnv modules, status: Map.empty, lines: [], uses: Set.empty, types: [], assumed: [], looping: Set.empty, equations: equationsFor, inner: Set.empty, remember: false, shrinking: Map.empty }
 
 -- Emitting declarations on demand
 
@@ -195,7 +197,7 @@ declare = case _ of
         (throwError ("the record label " <> show l <> " isn't supported"))
     let params = mapWithIndex (\i _ -> "t" <> show i) labels
     emit
-      ( plain ("structure " <> recordName labels <> " " <> joinWith " " (map (\p -> "(" <> p <> " : Type)") params) <> " where")
+      ( plain ("@[ext, grind ext] structure " <> recordName labels <> " " <> joinWith " " (map (\p -> "(" <> p <> " : Type)") params) <> " where")
           : zipWith (\l p -> plain ("  " <> quote l <> " : " <> p)) labels params
       )
   ValueNode name -> declareValue name
@@ -476,7 +478,9 @@ declareCycle path definitions = do
 -- | that these definitions need. Local functions that call back into the definitions
 -- | join them, and the others are declared when something uses them.
 elaborateAll :: Array Definition -> M (Array Definition)
-elaborateAll given = do
+elaborateAll original = do
+  let given = map (\d -> d { expr = RecordInstances.named d.expr }) original
+  for_ (concatMap (globals <<< _.expr) given) makeRecordInstance
   env <- gets _.env
   results <- for given \d -> case elaborate env d of
     Left reason -> throwError reason
@@ -508,6 +512,21 @@ elaborateAll given = do
   where
   register types group = for_ types \(Tuple name t) -> modify_ \s -> s
     { env = s.env { made = Map.insert name t s.env.made, groups = Map.insert name group s.env.groups } }
+
+-- | Declares the instance if it's one for a set of labels.
+makeRecordInstance :: QName -> M Unit
+makeRecordInstance name@(QName _ short) = do
+  env <- gets _.env
+  case RecordInstances.made name of
+    Just { type_, expr } | not (Map.member name env.made) -> do
+      modify_ \s -> s
+        { env = s.env
+            { made = Map.insert name type_ s.env.made
+            , groups = Map.insert name { recursive: false, binds: [ { name: short, pos: noPos, expr } ] } s.env.groups
+            }
+        }
+      for_ (globals expr) makeRecordInstance
+    _ -> pure unit
 
 type Ending = { text :: String, measured :: Boolean }
 
@@ -1049,7 +1068,12 @@ globalText env name@(QName home short) args = case home, short, args of
     if elem home [ "Data.Eq", "Data.Ord", "Data.Semiring", "Data.Ring", "Data.EuclideanRing", "Data.HeytingAlgebra", "Control.Category", "Control.Semigroupoid" ] then shortcut name inst rest
     else Nothing
   ordinary
-    | Just model <- foreignModel name = applied model <$> traverse expression args
+    | Just model <- foreignModel name = do
+        let needs = foreignNeeds name
+        for_ needs.records (need <<< RecordNode)
+        for_ needs.types (need <<< TypeNode)
+        when (length args < needs.skips) (throwError (showQName name <> " can't be used like this"))
+        applied model <$> traverse expression (Array.drop needs.skips args)
     | Just class_ <- Map.lookup name env.members = do
         need (ClassNode class_)
         let member = className class_ <> "." <> quote short
