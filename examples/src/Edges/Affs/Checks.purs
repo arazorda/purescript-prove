@@ -29,20 +29,20 @@ instance Show Kind where
 
 type Log = Ref (Array String)
 
-add :: Log -> String -> Effect Unit
-add log line = Ref.modify_ (_ <> [ line ]) log
+note :: Log -> String -> Effect Unit
+note log line = Ref.modify_ (_ <> [ line ]) log
 
 action :: String -> Kind -> Log -> String -> Aff String
 action name kind log input = case kind of
   Returns -> pure output
   Throws -> throwError (error output)
-  LogsAndReturns -> note $> output
-  LogsAndThrows -> note *> throwError (error output)
-  WaitsAndReturns -> anyTime name *> note $> output
-  WaitsAndThrows -> anyTime name *> note *> throwError (error output)
+  LogsAndReturns -> noted $> output
+  LogsAndThrows -> noted *> throwError (error output)
+  WaitsAndReturns -> anyTime name *> noted $> output
+  WaitsAndThrows -> anyTime name *> noted *> throwError (error output)
   where
   output = name <> "(" <> input <> ")"
-  note = liftEffect (add log output)
+  noted = liftEffect (note log output)
 
 -- | What it logs and how it ends.
 observed :: (Log -> Aff String) -> Aff { log :: Array String, ending :: Either String String }
@@ -92,7 +92,7 @@ lifting :: EveryOrder
 lifting = everyOrder do
   let
     effect name kind log input = do
-      add log (name <> input)
+      note log (name <> input)
       case kind of
         Gives -> pure name
         Fails -> throwException (error name)
@@ -102,6 +102,6 @@ lifting = everyOrder do
     [ same (\l -> liftEffect (m l "" >>= f l)) (\l -> liftEffect (m l "") >>= \a -> liftEffect (f l a))
     , same (\_ -> liftEffect (throwException (error "e"))) (\_ -> throwError (error "e"))
     , same (\l -> liftEffect (Exception.catchException (\e -> f l (message e)) (m l ""))) (\l -> catchError (liftEffect (m l "")) (\e -> liftEffect (f l (message e))))
-    , same (\l -> liftEffect (forE 3 6 (add l <<< show)) $> "") (\l -> liftEffect (add l "3" *> add l "4" *> add l "5") $> "")
-    , same (\l -> liftEffect (foreachE [ "x", "y" ] (add l)) $> "") (\l -> liftEffect (add l "x" *> add l "y") $> "")
+    , same (\l -> liftEffect (forE 3 6 (note l <<< show)) $> "") (\l -> liftEffect (note l "3" *> note l "4" *> note l "5") $> "")
+    , same (\l -> liftEffect (foreachE [ "x", "y" ] (note l)) $> "") (\l -> liftEffect (note l "x" *> note l "y") $> "")
     ]
