@@ -21,7 +21,8 @@ module Proof.Database
 
 import Prelude
 
-import Data.Array (drop, elem, filter, find, foldM, fromFoldable, last, length, mapMaybe, nub, null, snoc, uncons, (:))
+import Control.Alt ((<|>))
+import Data.Array (drop, elem, filter, find, fromFoldable, last, length, mapMaybe, nub, null, snoc, sortWith, uncons, (:))
 import Data.Either (Either(..))
 import Data.Foldable (any, for_, or)
 import Data.FunctorWithIndex (mapWithIndex)
@@ -63,7 +64,7 @@ instance Show Victim where
 type Changes =
   { save :: Int -> Int -> Effect Boolean
   , release :: Int -> Effect Unit
-  , conflicts :: Effect (Array { reader :: Int, writer :: Int, exact :: Boolean })
+  , conflicts :: Effect (Array { reader :: Int, writer :: Int, scan :: Boolean, exact :: Boolean })
   }
 
 newtype Table key row = Table
@@ -76,7 +77,8 @@ newtype Table key row = Table
   , written :: Ref (Map key { last :: Int, new :: Int })
   -- As long as a new row waits, it is only known to those of the uniques that it has passed.
   , held :: Ref (Map key { by :: Int, change :: Change row, passed :: Int })
-  -- For serializable transactions. A `scan` is one that Postgres may take for more rows.
+  -- For serializable transactions. A `scan` reads what the transaction sees, and Postgres may
+  -- take it for more rows. The others are about the row that a transaction writes.
   , reads :: Ref (Array { by :: Int, scan :: Boolean, wanted :: row -> Boolean })
   , writes :: Ref (Array { by :: Int, row :: row })
   }
@@ -141,7 +143,7 @@ table (Database db) name key uniques start = liftEffect do
     pure do
       read <- reads
       write <- filter (\w -> w.by /= read.by && (read.scan || read.wanted w.row)) writes
-      pure { reader: read.by, writer: write.by, exact: read.wanted write.row }
+      pure { reader: read.by, writer: write.by, scan: read.scan, exact: read.wanted write.row }
 
 changed :: forall row r. { change :: Change row | r } -> Boolean
 changed { change } = case change of
@@ -208,20 +210,24 @@ refused (Transaction { db: Database db, id }) = do
   serial <- liftEffect (Ref.read db.serial)
   conflicts <- liftEffect (join <$> (traverse _.conflicts =<< Ref.read db.tables))
   let
-    known = conflicts # mapMaybe \{ reader, writer, exact } -> do
+    known = conflicts # mapMaybe \{ reader, writer, scan, exact } -> do
       r <- Map.lookup reader serial
       w <- Map.lookup writer serial
-      pure { reader, writer, exact, missed: not (w.commit `isBefore` r.sees), together: not (r.commit `isBefore` w.sees) }
-    isBefore mine sees = maybe false (_ <= sees) mine
+      let
+        unseen = scan && not (w.commit `isBefore` Just r.sees)
+        later = not scan && not (w.commit `isBefore` r.commit)
+      pure { reader, writer, exact, missed: unseen && not (r.commit `isBefore` Just w.sees), readerFirst: unseen || later }
+    -- What has no commit yet comes last.
+    isBefore a b = isJust a && maybe true (\n -> maybe false (_ <= n) a) b
     committed one = isJust (_.commit =<< Map.lookup one serial)
     ends one = one == id || committed one
     -- Which has to come first.
     order = filter (\c -> c.exact && ends c.reader && ends c.writer) known <#> \c ->
-      if c.missed then Tuple c.reader c.writer else Tuple c.writer c.reader
+      if c.readerFirst then Tuple c.reader c.writer else Tuple c.writer c.reader
     after found = case filter (\one -> not (elem one found)) (order # mapMaybe \(Tuple a b) -> if elem a found then Just b else Nothing) of
       [] -> found
       more -> after (nub (found <> more))
-    missed = filter (\c -> c.missed && c.together) known
+    missed = filter _.missed known
     risky = or do
       { reader, writer: middle } <- missed
       other <- missed
@@ -282,29 +288,25 @@ select tx t wanted = statement tx "select from" t \sees -> liftEffect do
 
 -- | Also locks them, so that nobody else can change or lock them until this is over.
 selectForUpdate :: forall key row. Ord key => Transaction -> Table key row -> (row -> Boolean) -> Aff (Array row)
-selectForUpdate tx t wanted = statement tx "select for update from" t \sees -> locked tx t sees wanted
+selectForUpdate tx t wanted = statement tx "select for update from" t \sees -> locked tx t sees wanted pure
 
 -- | Changes the rows for which this is true, but not their keys, and says how many there were.
 update :: forall key row. Ord key => Transaction -> Table key row -> (row -> Boolean) -> (row -> row) -> Aff Int
 update tx t@(Table { key, held }) wanted change = statement tx "update" t \sees -> do
-  found <- locked tx t sees wanted
-  for_ found \row -> do
+  map length $ locked tx t sees wanted \row -> do
     let new = change row
     when (key new /= key row) (throwError (error "an update can't change the key here"))
     before <- liftEffect (Map.lookup (key row) <$> Ref.read held)
     place tx t 1 new case before of
       Just { change: Insert _ } -> Insert new
       _ -> Update new
-  pure (length found)
 
 -- | Deletes the rows for which this is true, and says how many there were.
 delete :: forall key row. Ord key => Transaction -> Table key row -> (row -> Boolean) -> Aff Int
 delete tx t@(Table { key }) wanted = statement tx "delete from" t \sees -> do
-  found <- locked tx t sees wanted
-  for_ found \row -> do
+  map length $ locked tx t sees wanted \row -> do
     liftEffect (wrote tx t row)
     hold tx t 0 (key row) Removed
-  pure (length found)
 
 -- | Fails if there is one with the same key, or the same of something else that is unique.
 insert :: forall key row. Ord key => Transaction -> Table key row -> row -> Aff Unit
@@ -317,7 +319,8 @@ insertIfNew tx t@(Table { key, uniques }) row = statement tx "insert if new into
   inTheWay tx t Nothing uniques row >>= case _ of
     Just existing -> do
       liftEffect (reading tx t true (const false))
-      false <$ unchangedSince tx t sees existing
+      unless existing.mine (unchangedSince tx t sees existing.key)
+      pure false
     Nothing -> do
       liftEffect (wrote tx t row)
       true <$ hold tx t (length uniques) (key row) (Insert row)
@@ -332,9 +335,9 @@ place tx t@(Table { name, key, uniques }) passed row change = do
     when (isJust existing) (throwError (error ("duplicate key in " <> name)))
     hold tx t (one.nth + 1) (key row) change
 
--- The key of a row that is in the way of this one, other than the one with the first key. If
+-- A row that is in the way of this one, other than the one with the first key. If
 -- that depends on a transaction that isn't over, it waits for it.
-inTheWay :: forall key row. Ord key => Transaction -> Table key row -> Maybe key -> Array { nth :: Int, same :: row -> row -> Boolean } -> row -> Aff (Maybe key)
+inTheWay :: forall key row. Ord key => Transaction -> Table key row -> Maybe key -> Array { nth :: Int, same :: row -> row -> Boolean } -> row -> Aff (Maybe { key :: key, mine :: Boolean })
 inTheWay tx@(Transaction { db: Database db, id }) t@(Table { key, held, versions }) except uniques row = go uniques
   where
   go = uncons >>> case _ of
@@ -347,10 +350,10 @@ inTheWay tx@(Transaction { db: Database db, id }) t@(Table { key, held, versions
     let
       clashes = maybe false (same row)
       undecided (Tuple k h) = h.by /= id && (clashes (Map.lookup k now) || h.passed > nth && clashes (contents h.change))
-    case find undecided (Map.toUnfoldable changes :: Array _), find (\other -> same row other && Just (key other) /= except) (mine <> others) of
-      Just (Tuple _ h), _ -> waitFor tx h.by *> go uniques
-      Nothing, Just existing -> pure (Just (key existing))
-      Nothing, Nothing -> go tail
+      existing isMine = find (\other -> same row other && Just (key other) /= except) >>> map \other -> { key: key other, mine: isMine }
+    case find undecided (Map.toUnfoldable changes :: Array _) of
+      Just (Tuple _ h) -> waitFor tx h.by *> go uniques
+      Nothing -> maybe (go tail) (pure <<< Just) (existing true mine <|> existing false others)
 
 hold :: forall key row. Ord key => Transaction -> Table key row -> Int -> key -> Change row -> Aff Unit
 hold (Transaction { id }) (Table { held }) passed key change = liftEffect (Ref.modify_ (Map.insert key { by: id, change, passed }) held)
@@ -362,21 +365,24 @@ unchangedSince (Transaction { isolation }) (Table { written }) sees key = do
   row <- liftEffect (Map.lookup key <$> Ref.read written)
   when (isolation /= ReadCommitted && maybe false (\w -> w.last > sees) row) (throwError notSerializable)
 
--- | Locks the rows that a statement sees and wants, one after another, and gives those that
--- | are still wanted by then.
-locked :: forall key row. Ord key => Transaction -> Table key row -> Int -> (row -> Boolean) -> Aff (Array row)
-locked tx@(Transaction { db: Database db, id }) t@(Table { key, held, versions, written }) sees wanted = do
+-- | Locks the rows that a statement sees and wants, and does something with each that is still
+-- | wanted by then, before it goes on to the next.
+locked :: forall key row a. Ord key => Transaction -> Table key row -> Int -> (row -> Boolean) -> (row -> Aff a) -> Aff (Array a)
+locked tx@(Transaction { db: Database db, id }) t@(Table { key, held, versions, written }) sees wanted use = do
   liftEffect (reading tx t true wanted)
   { mine, others } <- liftEffect (visible tx t sees)
-  foldM one (filter wanted mine) (filter wanted others)
+  stamps <- liftEffect (Ref.read written)
+  -- As they lie on the disk, where a row moves to the end when it changes.
+  let ordered = sortWith (\row -> _.last <$> Map.lookup (key row) stamps) (filter wanted others)
+  (<>) <$> traverse use (filter wanted mine) <*> (join <$> traverse one ordered)
   where
-  one found row = do
+  one row = do
     lock (key row)
     unchangedSince tx t sees (key row)
     now <- liftEffect (at { versions } =<< Ref.read db.commits)
     -- Another row with the same key isn't the one it saw.
     replaced <- liftEffect (maybe false (\w -> w.new > sees) <<< Map.lookup (key row) <$> Ref.read written)
-    pure (if replaced then found else found <> filter wanted (fromFoldable (Map.lookup (key row) now)))
+    if replaced then pure [] else traverse use (filter wanted (fromFoldable (Map.lookup (key row) now)))
   lock k = liftEffect (Map.lookup k <$> Ref.read held) >>= case _ of
     Just h | h.by /= id -> waitFor tx h.by *> lock k
     Just _ -> pure unit

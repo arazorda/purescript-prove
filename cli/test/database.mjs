@@ -60,7 +60,8 @@ const inPostgres = async (folder) => {
         if (free.length === 0 && busy.length === 0) break;
         if (free.length === 0) await Promise.race(busy.map((x) => x.busy));
         else {
-          const taken = given[choices.length] ?? 0;
+          // There can be fewer than the last time, when Postgres failed another one of a deadlock.
+          const taken = Math.min(given[choices.length] ?? 0, free.length - 1);
           choices.push({ taken, count: free.length });
           const x = free[taken];
           const next = x.todo.shift();
