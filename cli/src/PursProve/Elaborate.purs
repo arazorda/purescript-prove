@@ -43,10 +43,10 @@ elaborate :: Env -> Definition -> Either String { definitions :: Array Definitio
 elaborate env definition@{ name: QName _ short } =
   if not (needed || any hasFunction inside) then Right untouched
   else case attempt of
-      Left reason
-        | needed -> Left ("couldn't work out the types inside " <> short <> ": " <> reason)
-        | otherwise -> Right untouched
-      done -> done
+    Left reason
+      | needed -> Left ("couldn't work out the types inside " <> short <> ": " <> reason)
+      | otherwise -> Right untouched
+    done -> done
   where
   untouched = { definitions: [ definition ], copies: [] }
   inside = everything definition.expr

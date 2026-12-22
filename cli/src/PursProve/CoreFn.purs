@@ -168,6 +168,7 @@ instance DecodeJson Expr where
       guarded <- o .: "isGuarded"
       { binders: _, bodies: _ } <$> o .: "binders" <*>
         if guarded then map body <$> o .: "expressions" else pure <<< { guard: Nothing, expr: _ } <$> o .: "expression"
+
     body :: { guard :: Expr, expression :: Expr } -> { guard :: Maybe Expr, expr :: Expr }
     body { guard, expression } = { guard: if isTrue guard then Nothing else Just guard, expr: expression }
     isTrue = case _ of
@@ -285,10 +286,9 @@ beta function args = go (rename function) args
   go f given = case f, uncons given of
     Abs x body, Just { head, tail } -> go (substitute x head body) tail
     _, _ -> apply' f given
-  taken = concatMap everything args # concatMap case _ of
-    Local x -> [ x ]
-    _ -> []
-  new x = x <> quotes "'"
+  free = freeLocals function
+  taken = free <> concatMap freeLocals args
+  new x = if elem x free then x else x <> quotes "'"
   quotes q = if any (contains (Pattern q)) taken then quotes (q <> "'") else q
   rename = rewrite case _ of
     Local x -> Local (new x)

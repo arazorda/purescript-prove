@@ -45,6 +45,7 @@ settle = case _ of
       settled = map (\alt -> foldl column alt { binders = [] } (zip scrutinees alt.binders)) alts
       -- What no alternative looks at doesn't matter.
       used = filter (\i -> not (all (\alt -> Array.index alt.binders i == Just NullBinder) settled)) (mapWithIndex const scrutinees)
+
       keep :: forall a. Array a -> Array a
       keep xs = Array.mapMaybe (Array.index xs) used
     in
@@ -62,6 +63,7 @@ settle = case _ of
     _, _ -> alt { binders = Array.snoc alt.binders binder }
     where
     named x = alt { bodies = map (\b -> { guard: substitute x scrutinee <$> b.guard, expr: substitute x scrutinee b.expr }) alt.bodies }
+
   equals :: Expr -> Literal Binder -> Maybe Expr
   equals scrutinee = case _ of
     IntLit n -> test "eqInt" (IntLit n)

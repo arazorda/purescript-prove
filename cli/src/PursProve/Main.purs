@@ -39,7 +39,8 @@ import PursProve.Translate (Loc, theoremsIn, translate)
 type Options = { output :: String, package :: Maybe String, modules :: Array String, limits :: Limits }
 
 usage :: String
-usage = """Usage: purs-prove [options] [MODULE...]
+usage =
+  """Usage: purs-prove [options] [MODULE...]
 
 Compiles the project, proves every theorem in it, and runs every check of a
 concurrent program or a state machine, or only those in the given modules.

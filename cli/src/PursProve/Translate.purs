@@ -56,8 +56,10 @@ type M = ExceptT String (State St)
 -- | Every theorem in a module. The compiler gives a warning for one without a type, and
 -- | nothing says what those are, so they are found by what they are made of.
 theoremsIn :: { core :: Module, docs :: Docs } -> Array Loc
-theoremsIn { core, docs } = if core.name == "Proof" then [] else concatMap _.binds core.groups # mapMaybe \b ->
-  if maybe (isTheorem b.expr) endsInTheorem (Map.lookup b.name docs.values) then Just { path: core.path, pos: b.pos, name: QName core.name b.name } else Nothing
+theoremsIn { core, docs } =
+  if core.name == "Proof" then []
+  else concatMap _.binds core.groups # mapMaybe \b ->
+    if maybe (isTheorem b.expr) endsInTheorem (Map.lookup b.name docs.values) then Just { path: core.path, pos: b.pos, name: QName core.name b.name } else Nothing
   where
   endsInTheorem = case _ of
     TForAll _ t -> endsInTheorem t
@@ -324,8 +326,10 @@ declareOne { env, path, recursive, structural } { definition: { name, pos }, var
               <> attribute ".«$plain»"
           else attribute ""
             -- Those only write out calls with all their arguments, which `map reverse` isn't.
-            <> if recursive || null extra then [] else
-                 equation "$bare" (types <> " : ps_any% (@" <> self <> joinWith "" (map (append " " <<< typeVar) vars) <> " = (fun" <> values <> " => " <> plain <> "))") "rfl" <> attribute ".«$bare»"
+            <>
+              if recursive || null extra then []
+              else
+                equation "$bare" (types <> " : ps_any% (@" <> self <> joinWith "" (map (append " " <<< typeVar) vars) <> " = (fun" <> values <> " => " <> plain <> "))") "rfl" <> attribute ".«$bare»"
       }
   where
   self = globalName name
@@ -363,6 +367,7 @@ membersOf env definitions = do
     relink = rewrite case _ of
       App (Global pos member) dict | Map.member member env.members, Just { i, args } <- ours dict -> apply' (Global pos (memberName i (short member))) args
       e -> e
+
     -- A member may be defined by a function that takes the instance itself, as in
     -- `apply = ap`. Putting that function's body there shows what it really uses.
     unfolded :: Int -> Expr -> Expr

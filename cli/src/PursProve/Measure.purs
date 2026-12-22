@@ -52,9 +52,11 @@ callsIn group e = case spine e of
 partsOf :: Set String -> Expr -> Set String
 partsOf vars body = closure next (Set.unions (map next (fromFoldable vars)))
   where
-  next x = Set.fromFoldable (everything body # concatMap case _ of
-    Case scrutinees alts -> concatMap (\alt -> concatMap (within x) (zip scrutinees alt.binders)) alts
-    _ -> [])
+  next x = Set.fromFoldable
+    ( everything body # concatMap case _ of
+        Case scrutinees alts -> concatMap (\alt -> concatMap (within x) (zip scrutinees alt.binders)) alts
+        _ -> []
+    )
   within x (Tuple scrutinee binder) = if scrutinee == Local x then inner binder else []
   inner = case _ of
     NamedBinder _ b -> inner b

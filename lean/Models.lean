@@ -695,14 +695,21 @@ elab "ps_quietly " t:tacticSeq : tactic => do
 -- Lean keeps recursion on anything but a part of an argument from being written out.
 def js.isLoop (name : Name) : MetaM Bool := return js.isOurs name && (← getReducibilityStatus name) == .irreducible
 
+-- What writes out the loops in an expression, and the loops in those.
+partial def js.loops (found : Array Name) (e : Expr) : MetaM (Array Name) := do
+  let env ← getEnv
+  e.getUsedConstants.foldlM (init := found) fun found name => do
+    let plain := name.str "$plain"
+    if found.contains name || found.contains plain || !(← js.isLoop name) then return found
+    match env.find? plain with
+      | some info => js.loops (found.push plain) info.type
+      | none => return found.push name
+
 -- Writes out the loops in the goal, over and over.
 elab "ps_unfold" : tactic => withMainContext do
-  let names ← (← instantiateMVars (← getMainTarget)).getUsedConstants.filterM fun n => js.isLoop n
-  if names.isEmpty then throwError "no loop in the goal"
-  let env ← getEnv
-  let lemmas ← names.mapM fun n => do
-    let plain := n.str "$plain"
-    `(Parser.Tactic.simpLemma| $(mkIdent (`_root_ ++ if env.contains plain then plain else n)):ident)
+  let loops ← js.loops #[] (← instantiateMVars (← getMainTarget))
+  if loops.isEmpty then throwError "no loop in the goal"
+  let lemmas ← loops.mapM fun name => `(Parser.Tactic.simpLemma| $(mkIdent (`_root_ ++ name)):ident)
   evalTactic (← `(tactic| simp_all [$lemmas,*]))
 
 -- Finds a loop in the goal, or a function that was local, and does an induction that
