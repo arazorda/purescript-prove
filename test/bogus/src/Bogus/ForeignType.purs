@@ -1,8 +1,6 @@
 -- | Nothing is known about a type from JavaScript, not even that it is empty.
 module Bogus.ForeignType where
 
-import Prelude
-
 import Proof (Theorem, qed, theorem, (===))
 
 foreign import data Handle :: Type

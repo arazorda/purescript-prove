@@ -1,6 +1,5 @@
 module Bogus.Foreign where
 
-import Prelude
 import Proof (Theorem, qed, theorem, (===))
 
 foreign import mystery :: Int -> Int

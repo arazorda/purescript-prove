@@ -8,7 +8,6 @@ package:
     - either
     - exceptions
     - foldable-traversable
-    - functions
     - integers
     - lcg
     - lists

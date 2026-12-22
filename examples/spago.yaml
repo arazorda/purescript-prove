@@ -3,18 +3,22 @@ package:
   description: Theorems that hold, and the code they are about
   dependencies:
     - aff
-    - avar
     - arrays
+    - avar
+    - bifunctors
     - console
     - control
     - effect
     - either
     - exceptions
-    - lists
     - foldable-traversable
+    - integers
+    - lists
     - maybe
-    - prelude
+    - numbers
+    - ordered-collections
     - parallel
+    - prelude
     - prove
     - prove-aff
     - prove-database

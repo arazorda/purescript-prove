@@ -446,7 +446,8 @@ A theorem that reaches one of these fails and says why:
   every order in it and in a real Postgres
 - That foreign functions have the type they claim, and are pure unless they are effects.
   An `Error` that isn't a JavaScript error breaks this
-- The PureScript compiler, and Lean's checker
+- The PureScript compiler, and Lean's checker. If you ship what `purs-backend-es` makes of your
+  code, that too, as checks run what `purs` does
 - That the program has enough stack and memory
 
 ## Development

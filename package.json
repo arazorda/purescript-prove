@@ -13,9 +13,9 @@
     "cli/lean"
   ],
   "scripts": {
-    "build": "spago build -p prove-cli && node cli/bundle.js",
+    "build": "spago bundle -p prove-cli",
     "prove": "npm run build && node cli/dist/cli.js -p prove-examples",
-    "test": "npm run build && spago run -p prove-test",
+    "test": "spago build --strict --pedantic-packages && npm run build && spago run -p prove-test",
     "prepare": "npm run build",
     "format": "purs-tidy format-in-place \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\" \"test/src/**/*.purs\"",
     "format:check": "purs-tidy check \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\" \"test/src/**/*.purs\""

@@ -6,12 +6,13 @@ package:
     - argonaut-codecs
     - argonaut-core
     - arrays
-    - console
     - bifunctors
+    - console
     - const
+    - control
     - effect
-    - enums
     - either
+    - enums
     - exceptions
     - foldable-traversable
     - foreign-object
@@ -20,13 +21,19 @@ package:
     - lazy
     - lists
     - maybe
-    - numbers
+    - newtype
+    - node-buffer
     - node-fs
     - node-process
+    - numbers
     - ordered-collections
     - parallel
     - prelude
     - strings
-    - newtype
     - transformers
     - tuples
+  bundle:
+    module: PursProve.Main
+    outfile: dist/cli.js
+    platform: node
+    type: app

@@ -1,7 +1,6 @@
 -- | A foreign function can claim to return something that doesn't exist.
 module Bogus.Conjured where
 
-import Prelude
 import Proof (Theorem, by, theorem, (===))
 
 data Never = Never Never

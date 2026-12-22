@@ -1,7 +1,5 @@
 module Trees.Proofs where
 
-import Prelude
-
 import Proof (Theorem, by, qed, theorem, (===))
 import Trees (Chain, Forest(..), Tree(..), labelOf, mapForest, mapTree, relabel, size, sizes)
 

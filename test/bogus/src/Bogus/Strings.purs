@@ -1,7 +1,5 @@
 module Bogus.Strings where
 
-import Prelude
-
 import Data.String (Pattern(..), Replacement(..))
 import Data.String as String
 import Proof (Theorem, qed, theorem, (===))

@@ -14,7 +14,7 @@ import Effect.Exception (catchException, error, message, throwException)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (EveryOrder, anyTime, choose, everyOrder)
-import Proof.Machine (values)
+import Proof.Machine (EveryState, canReach, everyState, values)
 
 type Kind = { waits :: Boolean, throws :: Boolean }
 
@@ -57,3 +57,7 @@ laws = everyOrder do
     , same (\_ -> liftEffect (throwException (error "e"))) (\_ -> throwError (error "e"))
     , same (\_ -> liftEffect (catchException (pure <<< message) (throwException (error "e")))) (\_ -> pure "e")
     ]
+
+-- | A machine next to `laws` loads other JavaScript, for which `laws` mustn't try more orders.
+machine :: EveryState
+machine = everyState { start: [ false ], actions: [ unit ], step: \_ _ -> true } [ canReach "the end" identity ]

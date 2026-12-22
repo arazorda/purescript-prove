@@ -1,7 +1,6 @@
 -- | Two false theorems that lean on each other.
 module Bogus.CircularPair where
 
-import Prelude
 import Proof (Theorem, by, theorem, (===))
 
 first :: Int -> Int -> Theorem

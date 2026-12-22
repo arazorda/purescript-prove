@@ -8,18 +8,18 @@ package:
     - argonaut-core
     - arrays
     - avar
+    - control
     - datetime
     - effect
     - either
-    - enums
     - exceptions
     - foldable-traversable
     - integers
     - js-date
     - js-timers
     - lcg
-    - lists
     - maybe
+    - node-buffer
     - node-process
     - node-streams
     - now
@@ -35,7 +35,6 @@ package:
     - random
     - refs
     - strings
-    - tailrec
     - tuples
   run:
     main: Test.Main

@@ -21,9 +21,9 @@ oneRetry action = theorem
 defaultNeverFails :: forall a. a -> Aff a -> Theorem
 defaultNeverFails value action = theorem (try (withDefault value action) === (Right <$> withDefault value action)) qed
 
-logsTheEnd :: forall a. Error -> Theorem
+logsTheEnd :: Error -> Theorem
 logsTheEnd e = theorem
-  ( logged "job" (throwError e :: Aff a) === do
+  ( logged "job" (throwError e :: Aff Unit) === do
       liftEffect (log "start job")
       liftEffect (log "end job")
       throwError e

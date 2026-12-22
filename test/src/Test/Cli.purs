@@ -9,7 +9,7 @@ import Control.Promise (Promise, toAffE)
 import Data.Array (any, filter, index, mapMaybe)
 import Data.Foldable (for_)
 import Data.Maybe (isJust)
-import Data.String (Pattern(..), split, stripPrefix)
+import Data.String (Pattern(..), contains, split, stripPrefix)
 import Effect (Effect)
 import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
@@ -21,6 +21,7 @@ main = report $ parSequence_
   [ test "every example holds, and what is proved about them is true in JavaScript" do
       { status, text } <- check "test-examples" [ "-p", "prove-examples" ]
       equal text 0 status
+      holds ("orders that make no difference aren't left out:\n" <> text) (not (contains (Pattern "count too") text))
       modules <- liftEffect (modulesIn "examples/src")
       wrong <- toAffE (falseIn ".purs-prove/test-examples" modules)
       equal "false in JavaScript" [] wrong

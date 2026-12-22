@@ -4,11 +4,11 @@ import Prelude
 
 import Control.Monad.Error.Class (catchError, throwError, try)
 import Data.Either (Either(..))
-import Effect (Effect, forE)
+import Effect (Effect)
 import Effect.Aff (Aff, Milliseconds(..), delay, forkAff, joinFiber)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
-import Effect.Exception (Error, catchException, error, throwException)
+import Effect.Exception (Error, catchException, throwException)
 import Proof (Theorem, qed, theorem, (===))
 
 orderIgnored :: Theorem

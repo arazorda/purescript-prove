@@ -1,6 +1,5 @@
 module Bogus.Records where
 
-import Prelude
 import Proof (Theorem, qed, theorem, (===))
 
 type Named r = { name :: String | r }

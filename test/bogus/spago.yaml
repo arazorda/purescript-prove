@@ -3,20 +3,19 @@ package:
   description: Theorems the checker must reject
   dependencies:
     - aff
-    - avar
     - arrays
+    - avar
     - console
     - control
     - effect
     - either
     - exceptions
-    - integers
-    - lists
     - foldable-traversable
+    - integers
     - maybe
+    - parallel
     - partial
     - prelude
-    - parallel
     - prove
     - prove-aff
     - prove-database
@@ -26,3 +25,6 @@ package:
     - strings
     - transformers
     - unsafe-coerce
+  build:
+    censorProjectWarnings:
+      - UnusedDeclaration # Bogus.Private
