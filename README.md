@@ -230,7 +230,8 @@ once, whoever asks at the same time and wherever the server crashes.
 
 They fail with `duplicate key in <table>`, `could not serialize access` and `deadlock
 detected`. As in Postgres, any of a deadlock can be the one that fails, and `Serializable` may
-also fail transactions that would have been fine. There are no foreign keys, no `SKIP LOCKED`
+also fail transactions that would have been fine. Of three in a tangle, Postgres now and then
+fails two where this fails one. There are no foreign keys, no `SKIP LOCKED`
 and no limit on connections.
 
 ## State machines

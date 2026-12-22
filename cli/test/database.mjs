@@ -173,9 +173,11 @@ test("transactions end as they can end in Postgres", { skip: missing }, async ()
   const count = { same: 0, more: 0 };
   cases.forEach((c, i) => {
     const about = JSON.stringify(c);
-    // Those that wait for the same row also wait for each other in Postgres, so a deadlock of
-    // three can fail two of them.
-    const less = [...real[i].difference(model[i])].filter((end) => end.split("deadlock").length < 3);
+    // Of three that get in each other's way, Postgres may fail two where the model fails one:
+    // those that wait for the same row also wait for each other, and it doesn't take it back
+    // when it has decided to fail one.
+    const given = c.level === "Serializable" ? /deadlock|serialize/g : /deadlock/g;
+    const less = [...real[i].difference(model[i])].filter((end) => (end.match(given)?.length ?? 0) < 2);
     assert.deepEqual(less, [], `only in Postgres: ${about}`);
     // Postgres could fail another one of a deadlock, and doesn't have to fail all those that
     // it fails to be on the safe side. It may also notice what
