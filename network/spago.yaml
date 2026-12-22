@@ -1,0 +1,11 @@
+package:
+  name: prove-network
+  description: Check programs in processes that crash, and ask each other over a network
+  dependencies:
+    - aff
+    - effect
+    - either
+    - exceptions
+    - prelude
+    - prove-aff
+    - refs

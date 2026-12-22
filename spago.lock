@@ -47,6 +47,7 @@
             "prove",
             "prove-aff",
             "prove-machine",
+            "prove-network",
             "refs",
             "strings",
             "transformers",
@@ -116,6 +117,7 @@
             "prove",
             "prove-aff",
             "prove-machine",
+            "prove-network",
             "refs",
             "strings",
             "tailrec",
@@ -138,6 +140,23 @@
             "ordered-collections",
             "prelude",
             "record",
+            "refs"
+          ]
+        },
+        "test": {
+          "dependencies": []
+        }
+      },
+      "prove-network": {
+        "path": "network",
+        "core": {
+          "dependencies": [
+            "aff",
+            "effect",
+            "either",
+            "exceptions",
+            "prelude",
+            "prove-aff",
             "refs"
           ]
         },

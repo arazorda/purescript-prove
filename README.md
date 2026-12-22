@@ -33,30 +33,30 @@ src/Lists/Proofs.purs:9:18  Lists.Proofs.appendNil
 You need `purs`, `spago` and [`elan`](https://lean-lang.org/install), which installs
 the right Lean by itself.
 
-This isn't published yet, so build a checkout and point your project at it:
-
 ```sh
-npm install && npm run build
+npm install --save-dev github:arazorda/purescript-prove
 ```
 
 ```yaml
 # spago.yaml
 workspace:
   extraPackages:
-    prove:
-      path: ../purescript-prove/lib
+    prove: &prove
+      git: https://github.com/arazorda/purescript-prove.git
+      ref: main # better a commit, the same as in package-lock.json
+      subdir: lib
     # Only for concurrent programs
-    prove-aff:
-      path: ../purescript-prove/aff
+    prove-aff: { <<: *prove, subdir: aff }
+    # Only for programs in several processes
+    prove-network: { <<: *prove, subdir: network }
     # Only for state machines
-    prove-machine:
-      path: ../purescript-prove/machine
+    prove-machine: { <<: *prove, subdir: machine }
 ```
 
-Then run this in your project:
+Add those you use to the `dependencies` of your package, and run this in your project:
 
 ```sh
-node ../purescript-prove/bin/purs-prove.js
+npx purs-prove
 ```
 
 It exits with 1 if anything fails. Pass module names to check only those, and `--help`
@@ -128,10 +128,10 @@ FAILED  Accounts.Checks.depositsAddUp
 
 src/Accounts/Checks.purs:11:1  Accounts.Checks.depositsAddUp
     false in this order:
-      1. reading: done (number 1)
-      2. reading: done (number 2)
-      3. writing 1: done
-      4. writing 10: done
+      1. reading (number 1)
+      2. reading (number 2)
+      3. writing 1
+      4. writing 10
 ```
 
 It runs your compiled code on the real `Aff`, so forks, `parallel`, cancelling, `bracket`
@@ -143,6 +143,7 @@ replaced.
 | `anyTime name` | Something outside that takes an unknown time, such as a request |
 | `choose name [ a, b ]` | Each of these is tried: answers, failures, inputs |
 | `always name condition` | Has to be true after every step from here on |
+| `untilQuiet` | Waits until nothing else can happen, to look at how things end up |
 
 A check also fails if it gets stuck (a deadlock), if nothing catches an error, or if it
 goes on forever. Timers never fire early but may fire late, so a short `delay` that starts
@@ -154,6 +155,33 @@ small and use `choose`. Nine steps in three fibers have 1,680 orders, and twelve
 
 See [Accounts.Checks](examples/src/Accounts/Checks.purs) and
 [Suggestions.Checks](examples/src/Suggestions/Checks.purs).
+
+## Networks and crashes
+
+With `Proof.Network`, a check can have several processes, which ask each other things and
+crash:
+
+```purescript
+paidOnce = everyOrder do
+  { orders, charges, shop } <- newWorld
+  server <- newProcess "server"
+  _ <- forkAff do
+    crash server
+    start server "starting again" (shop.unpaid >>= traverse_ (finish shop))
+  _ <- persistently 2 (request server "paying" (pay shop "a"))
+  untilQuiet
+  ...
+```
+
+| | |
+|---|---|
+| `request process task program` | Runs it in the process and waits for the answer. At any time it may fail because no answer comes, while the process goes on or only gets the request later |
+| `start process task program` | Runs it in the process without waiting |
+| `crash process` | At some point, all that goes on in the process stops, without cleaning up |
+
+What outlives a crash is what you keep outside, such as the `Ref` that stands for a disk. See
+[Payments.Checks](examples/src/Payments/Checks.purs), where a shop that crashes between
+charging and writing it down finishes that when it starts again.
 
 ## State machines
 

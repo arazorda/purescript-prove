@@ -6,7 +6,7 @@ import Control.Parallel (parallel, sequential)
 import Data.Argonaut.Core (Json)
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, printJsonDecodeError)
 import Data.Argonaut.Decode.Parser (parseJson)
-import Data.Array (concatMap, drop, elem, filter, filterA, mapMaybe, null, snoc)
+import Data.Array (any, concatMap, drop, elem, filter, filterA, mapMaybe, null, snoc)
 import Data.Array as Array
 import Data.Bifunctor (lmap)
 import Data.Either (Either(..), either)
@@ -16,7 +16,7 @@ import Data.Int as Int
 import Data.Lazy (defer, force)
 import Data.List (List(..), fromFoldable, (:))
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Set as Set
 import Data.String (Pattern(..), contains, joinWith, split, stripPrefix, stripSuffix)
 import Data.String.Regex (replace', test)
@@ -105,8 +105,8 @@ check options = do
 load :: Options -> Aff Loaded
 load options = do
   globs <- succeed "spago" ([ "sources", "--json", "--quiet" ] <> package) >>= orThrow <<< parsed decodeJson "Spago's list of sources"
-  let downloaded = filter (contains (Pattern ".spago/p/")) (mapMaybe (stripSuffix (Pattern "/**/*.purs")) globs)
-  present <- liftEffect (traverse exists downloaded)
+  let sources = mapMaybe (stripSuffix (Pattern "**/*.purs")) globs
+  present <- liftEffect (traverse exists (filter (contains (Pattern ".spago/p/")) sources))
   unless (and present) (void (succeed "spago" ([ "fetch", "--quiet" ] <> package)))
   -- Spago won't let the compiler write anything but JavaScript. A separate folder leaves
   -- `output` alone.
@@ -122,8 +122,8 @@ load options = do
       _ -> Set.empty
     mentionsProof name = maybe false (contains (Pattern "\"moduleName\":[\"Proof\"")) (Map.lookup name texts)
   starts <- traverse (orThrow <<< force) (Array.fromFoldable (Map.values (Map.filterKeys mentionsProof cores)))
-    -- Folders of deleted modules stay behind.
-    >>= filterA (\core -> liftEffect (exists core.path))
+    -- What was compiled before stays behind, from another package or a module that is gone.
+    >>= filterA (\core -> liftEffect (exists core.path)) <<< filter (\core -> any (\folder -> isJust (stripPrefix (Pattern folder) core.path)) sources)
   let
     named f = Set.fromFoldable (map _.name (filter f starts))
     needed = Set.union (closure imports (named (elem "Proof" <<< _.imports))) (named usesChecks)

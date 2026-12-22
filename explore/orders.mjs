@@ -31,6 +31,8 @@ class Run {
   // What went wrong, or "" once it has ended well.
   outcome = undefined;
   random = 1;
+  // Whose code is running. What it starts belongs to the same one.
+  context = { who: "" };
 
   // `given` are the choices to make, and `expected` those there were the last time.
   // `choose` picks one of so many when it isn't told what to take.
@@ -57,6 +59,8 @@ class Run {
   }
 
   add(event) {
+    const { who } = this.context;
+    event = { ...event, context: this.context, label: who ? `${who}: ${event.label}` : event.label };
     const nth = (this.labels.get(event.label) ?? 0) + 1;
     this.labels.set(event.label, nth);
     this.pending.push({ id: ++this.created, start: this.clock.now, nth, ...event });
@@ -72,6 +76,7 @@ class Run {
     this.story.push({ event });
     this.fired++;
     this.last = event;
+    this.context = event.context;
     if (event.every) this.pending.push({ ...event, start: this.clock.now });
     this.guard(event.run);
   }
@@ -90,9 +95,12 @@ class Run {
       return this.end("waits for something outside the program, which can't be put in every order. Replace it with steps made by `anyTime`");
     }
     const possible = [];
-    for (const event of this.pending) {
-      const attempt = this.clock.attempt(event, this.pending, this.last);
-      if (attempt) possible.push({ event, attempt });
+    for (const quiet of [false, true]) {
+      if (possible.length > 0) break;
+      for (const event of this.pending) {
+        const attempt = (event.kind === "quiet") === quiet && this.clock.attempt(event, this.pending, this.last);
+        if (attempt) possible.push({ event, attempt });
+      }
     }
     if (possible.length === 0) return this.end("never ends, as nothing is left that could wake it up (something real, such as a file, doesn't count)");
     if (this.fired === MAX_STEPS) return this.end(`still going after ${MAX_STEPS} steps`);
@@ -171,8 +179,25 @@ for (const name of ["uncaughtException", "unhandledRejection"]) process.on(name,
 globalThis[Symbol.for("purs-prove.explorer")] = {
   anyTime(name, done) {
     const run = current;
-    const id = run.add({ kind: "step", label: `${name}: done`, run: done });
+    const id = run.add({ kind: "step", label: name, run: done });
     return () => run.remove(id);
+  },
+  untilQuiet(done) {
+    current.add({ kind: "quiet", label: "nothing else happens", run: done });
+  },
+  context: () => current.context,
+  within(context, run) {
+    const before = current.context;
+    current.context = context;
+    try {
+      run();
+    } finally {
+      current.context = before;
+    }
+  },
+  crash(process) {
+    current.pending = current.pending.filter((e) => e.context.process !== process);
+    for (const run of process.crashed.splice(0)) run();
   },
   choose(name, shown) {
     const labels = shown.map((s) => `${name}: ${s}`);
