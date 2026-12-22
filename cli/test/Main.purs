@@ -12,6 +12,7 @@ import Data.Traversable (for, for_)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Console (log)
+import Edges.Machines.Checks as EdgesOfMachines
 import Edges.Numbers.Proofs as EdgesOfNumbers
 import Edges.Proofs as Edges
 import Edges.Strings.Proofs as EdgesOfStrings
@@ -45,6 +46,10 @@ main = do
         , command: { program: "node", args: [ "cli/test/orders.mjs" ] }
         , problems: outputLines
         }
+      , { name: "checks of machines agree with a simpler search"
+        , command: { program: "node", args: [ "cli/test/states.mjs" ] }
+        , problems: outputLines
+        }
       ]
   facts <- report "what is proved about the examples is true in JavaScript" factsHold
   runAll (map _.command slow) \results -> do
@@ -72,7 +77,7 @@ verdict r = { status: r.status, proved: named "PROVED  ", checked: named "CHECKE
 
 examplesHold :: Verdict -> Array String
 examplesHold r =
-  if r.status == 0 && null r.failed && Array.length r.proved > 100 && Array.length r.checked > 3 then []
+  if r.status == 0 && null r.failed && Array.length r.proved > 100 && Array.length r.checked > 5 then []
   else [ r.text ]
 
 bogusFails :: Verdict -> Array String
@@ -102,6 +107,7 @@ bogusFails r =
     , "Leaning"
     , "Loops"
     , "LostElement"
+    , "Machines"
     , "Numbers"
     , "Private"
     , "Races"
@@ -127,6 +133,7 @@ factsHold = mapMaybe (\(Tuple name fact) -> if fact then Nothing else Just (name
     , Tuple "strings" Edges.strings
     , Tuple "numbers" Edges.numbers
     , Tuple "rounding" Numbers.rounding
+    , Tuple "valuesOfTypes" EdgesOfMachines.valuesOfTypes
     , Tuple "searching" EdgesOfStrings.searching
     , Tuple "splitting" EdgesOfStrings.splitting
     , Tuple "replacing" EdgesOfStrings.replacing

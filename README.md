@@ -1,7 +1,7 @@
 # purescript-prove
 
-Write proofs about PureScript code in PureScript, and check concurrent code in every
-order it can run in.
+Write proofs about PureScript code in PureScript, check concurrent code in every order it
+can run in, and check state machines in every state they can reach.
 
 ```purescript
 module Lists.Proofs where
@@ -48,6 +48,9 @@ workspace:
     # Only for concurrent programs
     prove-aff:
       path: ../purescript-prove/aff
+    # Only for state machines
+    prove-machine:
+      path: ../purescript-prove/machine
 ```
 
 Then run this in your project:
@@ -155,6 +158,74 @@ See [Accounts.Checks](examples/src/Accounts/Checks.purs) and
 [Suggestions.Checks](examples/src/Suggestions/Checks.purs), and
 [Bogus.Races](bogus/src/Bogus/Races.purs) for what goes wrong.
 
+## State machines
+
+A reducer can be right for each action and still get somewhere it shouldn't. An
+`EveryState` tries every action in every state it can reach, for as long as there are new
+ones, so it covers runs of any length:
+
+```purescript
+import Checkout (Status(..), update)
+import Proof.Machine (EveryState, always, everyState, values)
+
+checkout :: EveryState
+checkout = everyState
+  { start: [ { items: 0, status: Shopping } ]
+  , actions: values
+  , step: update
+  }
+  [ always "no empty orders" \cart -> cart.status /= Paid || cart.items > 0 ]
+```
+
+If that isn't so, it shows the shortest way there, and what each step changes:
+
+```
+FAILED  Checkout.Checks.checkout
+
+src/Checkout/Checks.purs:8:1  Checkout.Checks.checkout
+    "no empty orders" doesn't hold after these steps:
+         { items: 0, status: Shopping }
+      1. Pay
+         status: Paying
+      2. (Answered true)
+         status: Paid
+```
+
+States need `Ord` and `Show`, and actions need `Show`. States that are equal count as one.
+An action that isn't possible returns the state as it was.
+
+| Rules | |
+|---|---|
+| `always name p` | True in every state |
+| `eachStep name p` | True for every state, action and next state |
+| `stopsOnlyWhen name p` | True wherever no action is possible, so it never gets stuck elsewhere |
+| `canReach name p` | True in some state. Shows that the check gets to what it is about |
+| `eventually name p` | Becomes true, whatever happens |
+| `leadsTo name p q` | Whenever `p` is true, `q` is then or later |
+| `againAndAgain name p` | Always becomes true again |
+| `settles name p` | Stays true from some point on |
+
+| Settings | |
+|---|---|
+| `fair actions` | One of these happens at some point, if from then on one is always possible |
+| `stronglyFair actions` | The same if one is possible again and again |
+| `onlyWhile p` | Doesn't go on from states where this is false |
+
+- **`values` lists every action.** It takes the numbers from -3 to 3, the strings `""`,
+  `"a"` and `"b"`, and arrays of at most two elements. `valuesFrom small { ints = [ 0, 100 ] }`
+  takes others, and you can always write the list yourself. Your types need `Generic`.
+- **Nothing has to happen unless you say so.** Users leave and servers go down. So
+  `eventually` fails until `fair` says what does go on by itself.
+- **What is outside has to be in the state too**, such as requests that are under way.
+  [Checkout.Checks](examples/src/Checkout/Checks.purs) puts a bank around the real `update`.
+- **It has to have an end of states.** It stops at a million and then counts as failed,
+  which `--states` changes. For a machine that counts on forever, use `onlyWhile`.
+
+A check isn't a proof here either: it covers every state, but only for the actions and
+starts it was given. For all of them, prove that each step keeps a rule true. See also
+[Jobs.Checks](examples/src/Jobs/Checks.purs), and
+[Bogus.Machines](bogus/src/Bogus/Machines.purs) for what goes wrong.
+
 ## What works
 
 - Data types, newtypes, records (open ones too), and types defined in terms of each other
@@ -210,8 +281,8 @@ These work, but little can be proved about them, because only their type is know
   library functions written in JavaScript, in [Lean.purs](cli/src/PursProve/Lean.purs) and
   [Models.purs](cli/src/PursProve/Models.purs). The tests compare them with the
   JavaScript, mostly on random inputs
-- For checks, that [explore](explore) tries every order. The tests compare it with
-  simulated event loops
+- For checks, that [explore](explore) tries every order and every state. The tests compare
+  it with simulated event loops, and with a simpler search on random machines
 - That foreign functions have the type they claim, and are pure unless they are effects.
   An `Error` that isn't a JavaScript error breaks this
 - The PureScript compiler, and Lean's checker

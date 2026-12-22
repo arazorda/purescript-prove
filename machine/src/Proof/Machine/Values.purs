@@ -50,6 +50,8 @@ else instance Values Char where
   valuesFrom = _.chars
 else instance Values Boolean where
   valuesFrom _ = [ false, true ]
+else instance Values Ordering where
+  valuesFrom _ = [ LT, EQ, GT ]
 else instance Values Unit where
   valuesFrom _ = [ unit ]
 else instance Values a => Values (Array a) where
