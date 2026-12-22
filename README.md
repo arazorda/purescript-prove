@@ -363,5 +363,4 @@ npm test
 npm run format
 ```
 
-One of the tests needs `initdb` and `pg_ctl`, which come with Postgres, and is skipped without
-them. It starts a Postgres of its own in a temporary folder.
+One of the tests needs `initdb` and `postgres`, and is skipped without them. It starts a Postgres of its own in a temporary folder.

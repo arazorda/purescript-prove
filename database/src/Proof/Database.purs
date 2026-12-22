@@ -374,7 +374,7 @@ locked tx@(Transaction { db: Database db, id }) t@(Table { key, held, versions, 
   stamps <- liftEffect (Ref.read written)
   -- As they lie on the disk, where a row moves to the end when it changes.
   let ordered = sortWith (\row -> _.last <$> Map.lookup (key row) stamps) (filter wanted others)
-  (<>) <$> traverse use (filter wanted mine) <*> (join <$> traverse one ordered)
+  (<>) <$> (join <$> traverse one ordered) <*> traverse use (filter wanted mine)
   where
   one row = do
     lock (key row)

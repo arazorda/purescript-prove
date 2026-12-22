@@ -1,6 +1,7 @@
 // Runs random transactions in every order, in Proof.Database and in a Postgres of its own.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -150,17 +151,21 @@ const inModel = async () => {
   return results;
 };
 
-const missing = spawnSync("initdb", ["--version"]).error && "needs Postgres (initdb and pg_ctl)";
+const missing = spawnSync("initdb", ["--version"]).error && "needs Postgres (initdb and postgres)";
 test("transactions end as they can end in Postgres", { skip: missing }, async () => {
   const folder = mkdtempSync(join(tmpdir(), "purs-prove-"));
-  const control = (...args) => execFileSync("pg_ctl", ["-D", join(folder, "data"), "-s", "-w", ...args], { stdio: "ignore" });
+  const data = join(folder, "data");
+  execFileSync("initdb", ["-D", data, "-U", "test", "-A", "trust", "-N"], { stdio: "ignore" });
+  // Not in the background, so that it also stops when somebody interrupts the tests.
+  const server = spawn("postgres", ["-D", data, "-k", folder, "-c", "listen_addresses=", "-c", "deadlock_timeout=10ms", "-c", "fsync=off"], { stdio: ["ignore", "ignore", "pipe"] });
+  const stopped = once(server, "exit");
   let real;
   try {
-    execFileSync("initdb", ["-D", join(folder, "data"), "-U", "test", "-A", "trust", "-N"], { stdio: "ignore" });
-    control("-l", join(folder, "log"), "-o", `-k ${folder} -c listen_addresses= -c deadlock_timeout=10ms -c fsync=off`, "start");
+    for await (const line of server.stderr) if (String(line).includes("ready to accept connections")) break;
     real = await inPostgres(folder);
   } finally {
-    control("-m", "immediate", "stop");
+    server.kill("SIGINT");
+    await stopped;
     rmSync(folder, { recursive: true });
   }
   // After Postgres, because this replaces timers.
