@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  PURS_VERSION: "0.15.17"
+  SPAGO_VERSION: "1.0.6"
+  SQLD_VERSION: "0.24.32"
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
+
+      - name: Install npm dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Cache local binaries (purs, sqld)
+        uses: actions/cache@v5
+        with:
+          path: ~/.purs-prove-tools/bin
+          key: ${{ runner.os }}-${{ runner.arch }}-tools-purs-${{ env.PURS_VERSION }}-sqld-${{ env.SQLD_VERSION }}
+
+      - name: Install purs and sqld
+        run: |
+          TOOLS_BIN="$HOME/.purs-prove-tools/bin"
+          mkdir -p "$TOOLS_BIN"
+          echo "$TOOLS_BIN" >> "$GITHUB_PATH"
+          if [ ! -x "$TOOLS_BIN/purs" ]; then
+            tmp=$(mktemp -d)
+            curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/purescript/purescript/releases/download/v${PURS_VERSION}/linux64.tar.gz" \
+              | tar -xz -C "$tmp"
+            install -m 755 "$tmp/purescript/purs" "$TOOLS_BIN/purs"
+            rm -rf "$tmp"
+          fi
+          if [ ! -x "$TOOLS_BIN/sqld" ]; then
+            tmp=$(mktemp -d)
+            curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/tursodatabase/libsql/releases/download/libsql-server-v${SQLD_VERSION}/libsql-server-x86_64-unknown-linux-gnu.tar.xz" \
+              | tar -xJ --strip-components=1 -C "$tmp"
+            install -m 755 "$tmp/sqld" "$TOOLS_BIN/sqld"
+            rm -rf "$tmp"
+          fi
+          "$TOOLS_BIN/purs" --version
+          "$TOOLS_BIN/sqld" --version
+
+      - name: Install spago
+        run: |
+          npm install -g "spago@${SPAGO_VERSION}"
+          spago --version
+
+      - name: Cache Spago packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            .spago
+            ~/.cache/spago-nodejs
+          key: ${{ runner.os }}-${{ runner.arch }}-spago-${{ env.SPAGO_VERSION }}-${{ hashFiles('spago.yaml', 'spago.lock', '**/spago.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-spago-${{ env.SPAGO_VERSION }}-
+
+      - name: Cache elan and Lean toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.elan
+          key: ${{ runner.os }}-${{ runner.arch }}-elan-${{ hashFiles('cli/lean/lean-toolchain') }}
+
+      - name: Install elan and Lean toolchain
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --no-modify-path --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(tr -d '[:space:]' < cli/lean/lean-toolchain)"
+          "$HOME/.elan/bin/elan" --version
+
+      - name: Ensure PostgreSQL binaries are on PATH
+        run: |
+          PG_BIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$PG_BIN" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql
+            PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)
+          fi
+          echo "$PG_BIN" >> "$GITHUB_PATH"
+          "$PG_BIN/initdb" --version
+          "$PG_BIN/postgres" --version
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Run tests
+        run: npm test
+
+      - name: Prove examples
+        run: npm run prove

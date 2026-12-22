@@ -16,9 +16,9 @@
     "build": "spago bundle -p prove-cli",
     "prove": "npm run build && node cli/dist/cli.js -p prove-examples",
     "test": "spago build --strict --pedantic-packages && npm run build && spago run -p prove-test",
-    "prepare": "npm run build",
-    "format": "purs-tidy format-in-place \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\" \"test/src/**/*.purs\"",
-    "format:check": "purs-tidy check \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\" \"test/src/**/*.purs\""
+    "prepare": "spago bundle -p prove-cli",
+    "format": "purs-tidy format-in-place \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\" \"test/src/**/*.purs\" \"test/bogus/src/**/*.purs\"",
+    "format:check": "purs-tidy check \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\" \"test/src/**/*.purs\" \"test/bogus/src/**/*.purs\""
   },
   "engines": {
     "node": ">=22.15.0"

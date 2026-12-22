@@ -30,15 +30,20 @@ src/Lists/Proofs.purs:9:18  Lists.Proofs.appendNil
 
 ## Setup
 
-You need `purs`, `spago` and [`elan`](https://lean-lang.org/install), which installs
+You need Node 22.15+, `purs`, `spago` and [`elan`](https://lean-lang.org/install), which installs
 the right Lean by itself.
 
-This isn't on npm yet, so install it from git. It is built when it is installed, for which npm
-has to run scripts:
+This isn't on npm yet, so install it from git. Its `prepare` script runs
+`spago bundle -p prove-cli` (using `esbuild` from its `devDependencies`), so your
+package manager has to allow lifecycle scripts during install:
 
 ```sh
 npm install --save-dev --ignore-scripts=false github:arazorda/purescript-prove
 ```
+
+With `pnpm`, approve its build scripts (e.g. `pnpm approve-builds`). With a package
+manager that skips a git dependency's `devDependencies` when running `prepare` (such as
+Bun), make sure `esbuild` is installed in your project or on `PATH`.
 
 ```yaml
 # spago.yaml
@@ -245,7 +250,9 @@ replaced.
 
 A check also fails if it gets stuck (a deadlock), if nothing catches an error, or if it
 goes on forever. Timers never fire early but may fire late, so a short `delay` that starts
-later can still lose to a long one.
+later can still lose to a long one. `Date.now()` and `performance.now()` return the earliest
+feasible time consistent with timers that have already fired (and pin the current step to
+that time), so elapsed time between `anyTime` steps without timers is `0`.
 
 It covers every order, but only for the inputs and the number of fibers it has, so keep both
 small and use `choose`. When two steps touch nothing of the same, such as two `Ref`s, it only
@@ -446,7 +453,9 @@ An action that isn't possible returns the state as it was.
 
 - **`values` lists every action.** It takes the numbers from -3 to 3, the strings `""`,
   `"a"` and `"b"`, and arrays of at most two elements. `valuesFrom small { ints = [ 0, 100 ] }`
-  takes others, and you can always write the list yourself. Your types need `Generic`.
+  takes others, and you can always write the list yourself. Your types need `Generic`, and
+  `values` / `valuesFrom` requires finite (non-recursive) `Generic` types — for a recursive
+  type such as `List`, write a custom list of actions instead.
 - **Nothing has to happen unless you say so.** Users leave and servers go down. So
   `eventually` fails until `fair` says what does go on by itself.
 - **What is outside has to be in the state too**, such as requests that are under way.
@@ -550,8 +559,21 @@ A theorem that reaches one of these fails and says why:
 
 ```sh
 npm test
+npm run prove
 npm run format
+npm run format:check
 ```
 
-One of the tests needs `initdb` and `postgres`, and another one `sqld`. They are skipped without them,
-and start a server of their own in a temporary folder.
+`Test.Database` needs `initdb` and `postgres` on `PATH` (on Debian/Ubuntu these are in
+`/usr/lib/postgresql/<version>/bin`), and `Test.Turso` needs `sqld` (the libSQL server).
+Both tests are skipped without them, and start a server of their own in a temporary folder
+when present.
+
+To get `sqld`:
+
+- Prebuilt binaries are published in the `libsql-server-*` releases of
+  [`tursodatabase/libsql`](https://github.com/tursodatabase/libsql/releases) (or via its
+  `libsql-server-installer.sh` script).
+- With Homebrew: `brew install libsql/sqld/sqld` (installing the Turso CLI via
+  `brew install tursodatabase/tap/turso` also installs `sqld` as a dependency).
+- From source with Cargo: `cargo install --git https://github.com/tursodatabase/libsql.git sqld`.
