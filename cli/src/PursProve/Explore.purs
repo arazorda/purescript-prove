@@ -20,11 +20,9 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), maybe)
 import Data.Tuple (Tuple(..))
 import Effect.Aff (Aff)
-import Effect.Class (liftEffect)
-import Node.Path as Path
 import PursProve.CoreFn (Module, QName(..), noPos)
 import PursProve.Docs (Docs, Ty(..))
-import PursProve.Run (fail, packageRoot, run)
+import PursProve.Run (cliFolder, fail, run)
 import PursProve.Translate (Loc)
 
 -- | The kind is "orders" or "states", as explore/main.mjs takes it.
@@ -56,8 +54,7 @@ checksIn { core, docs } = Map.toUnfoldable docs.values # mapMaybe \(Tuple name t
 
 explore :: String -> Limits -> Array Check -> Aff (Array { loc :: Loc, verdict :: Verdict })
 explore output { orders, states, samples, seed } checks = do
-  root <- liftEffect packageRoot
-  result <- run "node" [ Path.concat [ root, "explore", "main.mjs" ], stringify (encodeJson { output, samples, seed, checks: map request checks }) ]
+  result <- run "node" [ cliFolder <> "explore/main.mjs", stringify (encodeJson { output, samples, seed, checks: map request checks }) ]
   case decodeJson =<< parseJson result.stdout of
     Right results -> pure (zipWith (\{ loc } r -> { loc, verdict: verdict r }) checks results)
     Left e -> fail ("The checks didn't run\n" <> result.stderr <> printJsonDecodeError e)

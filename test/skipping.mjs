@@ -2,11 +2,11 @@
 // that make no difference. Both have to end in the same ways.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generator } from "../../explore/common.mjs";
-import { explore } from "../../explore/orders.mjs";
-import { unwatched } from "../../explore/watch.mjs";
+import { generator } from "../cli/explore/common.mjs";
+import { explore } from "../cli/explore/orders.mjs";
+import { unwatched } from "../cli/explore/watch.mjs";
 
-const load = (module) => import(`../../output/${module}/index.js`);
+const load = (module) => import(`../output/${module}/index.js`);
 const Aff = await load("Effect.Aff");
 const AVar = await load("Effect.Aff.AVar");
 const Ref = await load("Effect.Ref");

@@ -2,8 +2,8 @@
 // timers and steps run on simulated machines that pause at random moments.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { explore } from "../../explore/orders.mjs";
-import { generator } from "../../explore/common.mjs";
+import { explore } from "../cli/explore/orders.mjs";
+import { generator } from "../cli/explore/common.mjs";
 
 const below = generator(1);
 const random = () => below(1_000_000) / 1_000_000;

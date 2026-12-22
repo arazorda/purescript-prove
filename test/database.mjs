@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import pg from "pg";
-import { generator } from "../../explore/common.mjs";
+import { generator } from "../cli/explore/common.mjs";
 
 const below = generator(Number(process.env.SEED ?? 1));
 const RUNS = Number(process.env.RUNS ?? 120);
@@ -108,9 +108,9 @@ const inPostgres = async (folder) => {
 };
 
 const inModel = async () => {
-  const { explore } = await import("../../explore/orders.mjs");
-  await import("../../explore/watch.mjs");
-  const load = (module) => import(`../../output/${module}/index.js`);
+  const { explore } = await import("../cli/explore/orders.mjs");
+  await import("../cli/explore/watch.mjs");
+  const load = (module) => import(`../output/${module}/index.js`);
   const [Aff, Db, Par, { ordInt }, { Right }] = await Promise.all(["Effect.Aff", "Proof.Database", "Control.Parallel", "Data.Ord", "Data.Either"].map(load));
   const { eqInt } = await load("Data.Eq");
   const { traversableArray } = await load("Data.Traversable");

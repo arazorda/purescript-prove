@@ -1,17 +1,15 @@
--- | Other programs, and where this package is.
-module PursProve.Run (Result, fail, packageRoot, run) where
+-- | Other programs, and where to find our own files.
+module PursProve.Run (Result, cliFolder, fail, run) where
 
 import Prelude
 
 import Data.Either (Either(..))
-import Effect (Effect)
 import Effect.Aff (Aff, Error, error, makeAff, throwError)
 import Effect.Uncurried (EffectFn1, EffectFn4, mkEffectFn1, runEffectFn4)
 
 type Result = { status :: Int, stdout :: String, stderr :: String }
 
--- | The folder of the nearest `lean-toolchain` file above the running script.
-foreign import packageRoot :: Effect String
+foreign import cliFolder :: String
 
 foreign import runImpl :: EffectFn4 String (Array String) (EffectFn1 Error Unit) (EffectFn1 Result Unit) Unit
 

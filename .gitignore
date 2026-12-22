@@ -2,7 +2,7 @@
 /node_modules
 /.spago
 /output
-/dist
+/cli/dist
 /.purs-prove
 .spec-results
 

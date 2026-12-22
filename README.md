@@ -49,7 +49,7 @@ workspace:
     prove:
       git: https://github.com/arazorda/purescript-prove.git
       ref: main # or better, a commit
-      subdir: lib
+      subdir: packages/prove
     # The same with `subdir: aff` for concurrent programs, `network` for programs in
     # several processes, `database` for transactions, and `machine` for state machines
     prove-aff: ...
@@ -102,7 +102,7 @@ evensIsIdentity n = theorem (evens n === n) case n == 0 of
   See [Loops.Proofs](examples/src/Loops/Proofs.purs).
 - **A law can be too weak.** An `append` that drops elements is still associative.
 
-See [examples](examples/src), and [bogus](bogus/src/Bogus) for what gets rejected.
+See [examples](examples/src), and [bogus](test/bogus/src/Bogus) for what gets rejected.
 
 ## Concurrent programs
 
@@ -218,7 +218,7 @@ The rest is your own code. It has to get to its database through something like 
 `services`, which is made from SQL in your application and from this in checks. The SQL itself
 isn't checked. [Tickets](examples/src/Tickets.purs) sells each seat once and takes the money
 once, whoever asks at the same time and wherever the server crashes.
-[Bogus.Databases](bogus/src/Bogus/Databases.purs) has what goes wrong otherwise.
+[Bogus.Databases](test/bogus/src/Bogus/Databases.purs) has what goes wrong otherwise.
 
 | | |
 |---|---|
@@ -345,9 +345,9 @@ A theorem that reaches one of these fails and says why:
 ## What you trust
 
 - The translation, in [cli/src/PursProve](cli/src/PursProve), and what
-  [Models.lean](lean/Models.lean) says about library functions, which the tests compare with
+  [Models.lean](cli/lean/Models.lean) says about library functions, which the tests compare with
   the JavaScript on random inputs
-- For checks, that [explore](explore) tries every order and every state that makes a
+- For checks, that [explore](cli/explore) tries every order and every state that makes a
   difference. The tests compare it with simulated event loops, and with simpler searches on
   random programs and machines
 - That `Proof.Database` does what your database does. The tests run random transactions in
@@ -358,6 +358,13 @@ A theorem that reaches one of these fails and says why:
 - That the program has enough stack and memory
 
 ## Development
+
+| | |
+|---|---|
+| [packages](packages) | What you import, each with its own `spago.yaml` |
+| [cli](cli) | The checker: `src` translates to Lean, `lean` has the models, `explore` runs the checks |
+| [examples](examples) | What has to pass |
+| [test](test) | The tests, and `bogus`, which has to fail |
 
 ```sh
 npm test

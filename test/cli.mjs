@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 const run = (output, ...args) =>
   new Promise((done) => {
-    execFile("node", ["bin/purs-prove.js", "--output", `.purs-prove/${output}`, ...args], (error, stdout, stderr) => {
+    execFile("node", ["cli/dist/cli.js", "--output", `.purs-prove/${output}`, ...args], (error, stdout, stderr) => {
       const named = (verdict) => stdout.split("\n").filter((l) => l.startsWith(verdict)).map((l) => l.split(/\s+/)[1]);
       done({ status: error?.code ?? 0, text: stdout + stderr, proved: named("PROVED"), checked: named("CHECKED"), sampled: named("SAMPLED"), failed: named("FAILED") });
     });
@@ -20,14 +20,14 @@ test("bin", { concurrency: true }, async (t) => {
       const { status, text } = await run("test-examples", "-p", "prove-examples");
       assert.equal(status, 0, text);
       for (const name of modulesIn("examples/src")) {
-        const module = await import(`../../.purs-prove/test-examples/${name}/index.js`);
+        const module = await import(`../.purs-prove/test-examples/${name}/index.js`);
         for (const [fact, value] of Object.entries(module)) assert.notEqual(value, false, `${name}.${fact}`);
       }
     }),
     t.test("nothing bogus passes, and something in each module fails", async () => {
       const { proved, checked, sampled, failed, text } = await run("test-bogus", "-p", "prove-bogus", "--states", "2000", "--orders", "2000");
       assert.deepEqual([...proved, ...checked, ...sampled], ["Bogus.Conjured.vacuous", "Bogus.Loops.fromNever", "Bogus.Private.visible"], text);
-      for (const name of modulesIn("bogus/src")) assert(failed.some((f) => f.startsWith(`${name}.`)), `nothing failed in ${name}`);
+      for (const name of modulesIn("test/bogus/src")) assert(failed.some((f) => f.startsWith(`${name}.`)), `nothing failed in ${name}`);
     }),
     t.test("random runs are only taken when asked for", async () => {
       const { sampled, text } = await run("test-samples", "-p", "prove-bogus", "--states", "2000", "--orders", "2000", "--samples", "50", "Bogus.Large");

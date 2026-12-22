@@ -22,7 +22,6 @@ package:
     - maybe
     - numbers
     - node-fs
-    - node-path
     - node-process
     - ordered-collections
     - parallel

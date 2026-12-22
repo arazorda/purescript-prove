@@ -3,8 +3,8 @@
 // states a run could stay in forever.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { explore } from "../../explore/states.mjs";
-import { generator } from "../../explore/common.mjs";
+import { explore } from "../cli/explore/states.mjs";
+import { generator } from "../cli/explore/common.mjs";
 
 const random = generator(1);
 const some = (n, chance) => Array.from({ length: n }, () => random(100) < chance);

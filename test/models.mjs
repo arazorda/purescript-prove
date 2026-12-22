@@ -1,12 +1,12 @@
-// Compares what `lean/Models.lean` says about PureScript's libraries with the libraries.
+// Compares what `cli/lean/Models.lean` says about PureScript's libraries with the libraries.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { generator } from "../../explore/common.mjs";
+import { generator } from "../cli/explore/common.mjs";
 
-const load = async (name) => ({ ...(await import(`../../output/${name}/foreign.js`).catch(() => ({}))), ...(await import(`../../output/${name}/index.js`)) });
+const load = async (name) => ({ ...(await import(`../output/${name}/foreign.js`).catch(() => ({}))), ...(await import(`../output/${name}/index.js`)) });
 const { Just, Nothing } = await load("Data.Maybe");
 const { LT, EQ, GT } = await load("Data.Ordering");
 const { Cons, Nil, functorList, foldableList } = await load("Data.List.Types");
@@ -144,8 +144,8 @@ test("the models give what the libraries give", async () => {
     return `def c${k} (_ : Unit) : List String := [${texts.join(",\n ")}]\n#eval IO.println ("\\n".intercalate (c${k} ()))`;
   });
   mkdirSync(".purs-prove", { recursive: true });
-  const models = readFileSync("lean/Models.lean", "utf8");
-  const toolchain = readFileSync("lean-toolchain", "utf8").trim();
+  const models = readFileSync("cli/lean/Models.lean", "utf8");
+  const toolchain = readFileSync("cli/lean/lean-toolchain", "utf8").trim();
   const share = Math.ceil(chunks.length / 4);
   const outputs = await Promise.all(
     [0, 1, 2, 3].map(async (n) => {

@@ -26,15 +26,14 @@ import Node.Process as Process
 import PursProve.Check (Report, judge, program)
 import PursProve.CoreFn (QName(..))
 import PursProve.Env (Loaded)
-import PursProve.Run (fail, packageRoot, run)
+import PursProve.Run (cliFolder, fail, run)
 import PursProve.Translate (Loc, translate)
 
 -- | `folder` is where to keep what goes to Lean, and what comes back.
 prove :: String -> Loaded -> Array Loc -> Aff Report
 prove folder modules theorems = do
-  root <- liftEffect packageRoot
-  models <- liftEffect (readTextFile UTF8 (root <> "/lean/Models.lean"))
-  toolchain <- liftEffect (trim <$> readTextFile UTF8 (root <> "/lean-toolchain"))
+  models <- liftEffect (readTextFile UTF8 (cliFolder <> "lean/Models.lean"))
+  toolchain <- liftEffect (trim <$> readTextFile UTF8 (cliFolder <> "lean/lean-toolchain"))
   let
     nameIn = match (unsafeRegex "^(?:@\\[.*?\\] )?(?:def|abbrev|opaque|inductive|structure) ((?:«[^»]*»|[\\w.'])+)" noFlags) >=> flip NonEmpty.index 1 >=> identity
     names = Set.fromFoldable (map (replace (unsafeRegex "[«»]" global) "") (mapMaybe nameIn (split (Pattern "\n") models)))

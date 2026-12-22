@@ -2,7 +2,7 @@
   "workspace": {
     "packages": {
       "prove": {
-        "path": "lib",
+        "path": "packages/prove",
         "core": {
           "dependencies": []
         },
@@ -11,7 +11,7 @@
         }
       },
       "prove-aff": {
-        "path": "aff",
+        "path": "packages/prove-aff",
         "core": {
           "dependencies": [
             "aff",
@@ -26,7 +26,7 @@
         }
       },
       "prove-bogus": {
-        "path": "bogus",
+        "path": "test/bogus",
         "core": {
           "dependencies": [
             "aff",
@@ -83,7 +83,6 @@
             "maybe",
             "newtype",
             "node-fs",
-            "node-path",
             "node-process",
             "numbers",
             "ordered-collections",
@@ -99,7 +98,7 @@
         }
       },
       "prove-database": {
-        "path": "database",
+        "path": "packages/prove-database",
         "core": {
           "dependencies": [
             "aff",
@@ -155,7 +154,7 @@
         }
       },
       "prove-machine": {
-        "path": "machine",
+        "path": "packages/prove-machine",
         "core": {
           "dependencies": [
             "arrays",
@@ -173,7 +172,7 @@
         }
       },
       "prove-network": {
-        "path": "network",
+        "path": "packages/prove-network",
         "core": {
           "dependencies": [
             "aff",

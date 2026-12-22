@@ -1,7 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // More of them at once would only use up the memory.
@@ -27,8 +25,5 @@ export const runImpl = (program, args, fail, done) => {
   next();
 };
 
-export const packageRoot = () => {
-  let dir = dirname(fileURLToPath(import.meta.url));
-  while (!existsSync(join(dir, "lean-toolchain"))) dir = dirname(dir);
-  return dir;
-};
+// Seen from the bundle, which is in `cli/dist`.
+export const cliFolder = fileURLToPath(new URL("..", import.meta.url));
