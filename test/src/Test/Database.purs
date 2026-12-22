@@ -5,9 +5,9 @@ import Prelude
 
 import Control.Parallel (parallel, sequential)
 import Data.Argonaut.Decode (decodeJson, parseJson)
-import Data.Array (any, concat, filter, head, length, null, zip, zipWith)
+import Data.Array (any, concat, filter, head, length, mapWithIndex, null, zip, zipWith)
 import Data.Either (Either(..))
-import Data.Foldable (for_)
+import Data.Foldable (for_, or)
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
 import Data.String (Pattern(..), contains, split)
@@ -71,10 +71,36 @@ main = report do
   onlyInModel :: Case -> Set.Set String -> Set.Set String -> Array String
   onlyInModel c inPostgres inModel = filter (not <<< mayFail) (Set.toUnfoldable (Set.difference inModel inPostgres))
     where
-    conflicts = any isInsertIfNew (concat c.programs)
-    mayFail end = contains (Pattern "deadlock") end || c.isolation == Serializable && (conflicts || contains (Pattern "serialize") end)
+    conflicts = anyOf isInsertIfNew (concat c.programs)
+    -- An upsert finds a row and then locks it. It fails if another transaction deletes the row in
+    -- between, or changes its `n` if that is what it was found by. That hardly ever happens here,
+    -- as statements go one after another.
+    overtaken = c.isolation == RepeatableRead && or do
+      Tuple nth program <- mapWithIndex Tuple c.programs
+      Tuple other others <- mapWithIndex Tuple c.programs
+      pure (nth /= other && (anyOf isUpsert program && anyOf isDelete others || anyOf isUpsertOnN program && anyOf changesN others))
+    mayFail end = contains (Pattern "deadlock") end || c.isolation == Serializable && conflicts || (c.isolation == Serializable || overtaken) && contains (Pattern "serialize") end
 
   isInsertIfNew = case _ of
     InsertIfNew _ -> true
-    Savepoint body -> any isInsertIfNew body
     _ -> false
+  isUpsert = case _ of
+    Upsert _ _ -> true
+    UpsertOnN _ _ -> true
+    _ -> false
+  isUpsertOnN = case _ of
+    UpsertOnN _ _ -> true
+    _ -> false
+  changesN = case _ of
+    Update _ _ -> true
+    UpdateById _ _ -> true
+    statement -> isUpsert statement
+  isDelete = case _ of
+    Delete _ -> true
+    _ -> false
+
+  -- Also in savepoints.
+  anyOf :: (Statement -> Boolean) -> Array Statement -> Boolean
+  anyOf is = any case _ of
+    Savepoint body -> anyOf is body
+    statement -> is statement

@@ -368,6 +368,28 @@ main = report do
     equal text "checked" verdict
     equal "both can commit" false =<< liftEffect (Ref.read seen)
 
+  test "an upsert can fail if another transaction deletes or changes the row that it has found" do
+    let
+      overtaken isolation upserts changes = explore options $ everyOrder do
+        db <- newDatabase
+        t <- table db "t" _.id [ uniqueNamed "n" _.n ] [ { id: 1, n: 1 } ]
+        Tuple one two <- sequential $ Tuple
+          <$> parallel (attempt (transaction db isolation \tx -> upserts tx t))
+          <*> parallel (attempt (transaction db isolation \tx -> changes tx t))
+        for_ [ void one, void two ] case _ of
+          Left e | message e /= "could not serialize access" -> throwError e
+          _ -> pure unit
+        pure (isRight one || not (isRight two))
+      deleted isolation = overtaken isolation (\tx t -> upsert tx t { id: 1, n: 3 } _ { n = 3 }) (\tx t -> delete tx t (_.id >>> eq 1))
+      changed isolation = overtaken isolation (\tx t -> upsertOn tx t "n" { id: 5, n: 1 } _ { n = 3 }) (\tx t -> update tx t (_.id >>> eq 1) _ { n = 2 })
+    for_ [ deleted, changed ] \check -> do
+      for_ [ RepeatableRead, Serializable ] \isolation -> do
+        { verdict, text } <- check isolation
+        equal text "failed" verdict
+        holds text (contains (Pattern "upsert locks what is in t") text)
+      again <- check ReadCommitted
+      equal again.text "checked" again.verdict
+
   test "upsertOn can still fail with the key of another at the same time, and upsert can't" do
     let
       both upserts = explore options $ everyOrder do

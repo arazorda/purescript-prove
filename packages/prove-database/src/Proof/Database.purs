@@ -497,6 +497,9 @@ insertIfNew tx t@(Table { key, uniques }) row = statement tx "insert if new into
 
 -- | Inserts a row, or if one with the same primary key already exists, locks and updates it.
 -- | This is `INSERT ... ON CONFLICT (<key>) DO UPDATE`.
+-- |
+-- | As in Postgres, it can fail for `RepeatableRead` and `Serializable` if another transaction
+-- | deletes the row after this one has found it. `ReadCommitted` looks again then.
 upsert :: forall key row. Ord key => Transaction -> Table key row -> row -> (row -> row) -> Aff row
 upsert tx t@(Table { name, uniques }) row change = statement tx "upsert into" t \sees -> case head uniques of
   Just key -> upsertWith tx t key row change sees
@@ -507,7 +510,8 @@ upsert tx t@(Table { name, uniques }) row change = statement tx "upsert into" t 
 -- |
 -- | It only takes care of that one. As in Postgres, it fails with a duplicate key if another
 -- | transaction inserts a row with the same key at the same time, also if that row has the same
--- | of both.
+-- | of both. For `RepeatableRead` and `Serializable`, it can also fail if another transaction
+-- | changes what is unique in the row after this one has found it.
 upsertOn :: forall key row. Ord key => Transaction -> Table key row -> String -> row -> (row -> row) -> Aff row
 upsertOn tx t@(Table { name, uniques }) target row change = statement tx "upsert into" t \sees -> case find (\u -> u.name == Just target) uniques of
   Just arbiter -> upsertWith tx t arbiter row change sees
@@ -517,7 +521,11 @@ upsertWith :: forall key row. Ord key => Transaction -> Table key row -> NthUniq
 upsertWith tx@(Transaction { db: Database db, id, isolation }) t@(Table { name, key, uniques, held, versions }) arbiter row change sees = go
   where
   go = inTheWay tx t Nothing [ arbiter ] row >>= case _ of
-    Just existing -> updateExisting existing
+    Just existing -> do
+      -- Others can still delete or change it before this one has locked it. `ReadCommitted` starts again
+      -- then, which is the same as if it had only looked by then.
+      when (isolation /= ReadCommitted && not existing.mine) (anyTime ("upsert locks what is in " <> name))
+      updateExisting existing
     -- The key is the first one that Postgres looks at anyway.
     Nothing | arbiter.nth == 0 -> row <$ place tx t 1 row (Insert row)
     Nothing -> do
