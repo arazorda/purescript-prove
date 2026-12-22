@@ -8,7 +8,7 @@ import Data.Argonaut.Core (stringify)
 import Data.Argonaut.Encode (encodeJson)
 import Data.Array (any, elem, filter, fromFoldable, length)
 import Data.Either (either)
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), maybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String (joinWith)
@@ -18,7 +18,7 @@ import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
 import Effect.Ref as Ref
 import Proof.Concurrent (everyOrder)
-import Proof.Turso (Batch, Table, Violation(..), batch, check, delete, deleteFrom, deleteReturning, from, insert, insertFrom, insertIfNew, insertIfNewFrom, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, referencesMaybe, rows, select, table, unique, uniqueMaybe, update, updateFrom, updateReturning, upsert, upsertFrom)
+import Proof.Turso (Batch, Table, Violation(..), batch, check, delete, deleteFrom, deleteReturning, from, insert, insertFrom, insertIfNew, insertIfNewFrom, insertIfNewFromReturning, insertIfNewReturning, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, referencesMaybe, rows, select, table, unique, uniqueMaybe, update, updateFrom, updateReturning, upsert, upsertFrom, upsertFromReturning, upsertReturning)
 import Test.Explorer (explore)
 import Test.Report (equal, report, say)
 import Test.Turso.Cases (Case, Item, Line, Note, Statement(..), Tag, cases, end, items, lines, notes, startItems, startLines, startNotes, startTags, tags)
@@ -68,7 +68,9 @@ run i l tg nt = case _ of
   InsertItem row -> show <$> insert i row
   InsertItemReturning row -> items <<< pure <$> insertReturning i row
   InsertItemIfNew row -> show <$> insertIfNew i row
+  InsertItemIfNewReturning row -> items <<< maybe [] pure <$> insertIfNewReturning i row
   UpsertItem row delta -> show <$> upsert i "items.id" row \old -> old { n = old.n + delta }
+  UpsertItemReturning row delta -> items <<< pure <$> upsertReturning i "items.id" row \old -> old { n = old.n + delta }
   UpsertItemByU row -> show <$> upsert i "items.u" row \old -> old { n = row.n, v = row.v }
   InsertLine row -> show <$> insert l row
   InsertLineIfNew row -> show <$> insertIfNew l row
@@ -76,7 +78,9 @@ run i l tg nt = case _ of
   InsertNote row -> show <$> insert nt row
   InsertLines n -> show <$> insertFrom l (linesFor n)
   InsertLinesIfNew n -> show <$> insertIfNewFrom l (linesFor n)
+  InsertLinesIfNewReturning n -> lines <$> insertIfNewFromReturning l (linesFor n)
   UpsertLines n -> show <$> upsertFrom l "lines.id" (linesFor n) \old excluded -> old { item = excluded.item, n = old.n + excluded.n }
+  UpsertLinesReturning n -> lines <$> upsertFromReturning l "lines.id" (linesFor n) \old excluded -> old { item = excluded.item, n = old.n + excluded.n }
   Add { from: n, more } -> show <$> update i (\r -> r.n >= n) \r -> r { n = r.n + more }
   SetU id u -> show <$> update i (\r -> r.id == id) _ { u = u }
   SetBoth id new -> show <$> update i (\r -> r.id == id) _ { u = Just new, v = Just new }

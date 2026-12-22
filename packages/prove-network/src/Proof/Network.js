@@ -32,9 +32,12 @@ export const partitionImpl = (a) => (b) => () => {
   explorer.touch(b.linkCell, true);
   bump(a, b, 1);
   if (a !== b) bump(b, a, 1);
+  const healCell = explorer.cell("heal");
   let healed = false;
   return () => {
+    explorer.touch(healCell, false);
     if (healed) return;
+    explorer.touch(healCell, true);
     healed = true;
     explorer.touch(a.linkCell, true);
     explorer.touch(b.linkCell, true);

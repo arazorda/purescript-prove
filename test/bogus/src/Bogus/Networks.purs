@@ -72,3 +72,21 @@ splitBrain = everyOrder do
   elect right left
   untilQuiet
   liftEffect (Ref.read leaders <#> (_ <= 1))
+
+-- | A second fiber calling the same `heal` effect can heal the partition before the first one does.
+secondHealAlsoHeals :: EveryOrder
+secondHealAlsoHeals = everyOrder do
+  a <- newProcess "a"
+  b <- newProcess "b"
+  heal <- partition a b
+  f1Healed <- liftEffect (Ref.new false)
+  bad <- liftEffect (Ref.new false)
+  _ <- forkAff (anyTime "heal-1" *> liftEffect (heal *> Ref.write true f1Healed))
+  _ <- forkAff (anyTime "heal-2" *> liftEffect heal)
+  start a "calling" do
+    res <- attempt (request b "ping" (pure unit))
+    when (not (isLeft res)) do
+      firstDone <- liftEffect (Ref.read f1Healed)
+      unless firstDone (liftEffect (Ref.write true bad))
+  untilQuiet
+  liftEffect (not <$> Ref.read bad)

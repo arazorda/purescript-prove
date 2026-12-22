@@ -5,12 +5,13 @@ import Prelude
 import Control.Parallel (parTraverse_)
 import Data.Array (any, filter, length, null)
 import Data.Either (Either(..), isLeft)
+import Data.Maybe (isJust)
 import Effect.Aff (Aff, attempt)
 import Effect.Class (liftEffect)
 import Effect.Ref as Ref
 import Proof.Concurrent (EveryOrder, everyOrder, untilQuiet)
 import Proof.Network (crash, newProcess, start)
-import Proof.Turso (Database, Table, batch, check, delete, from, insert, mayLoseAnswers, newDatabase, onDeleteCascade, rows, select, table, unique, update, updateFrom, upsert)
+import Proof.Turso (Database, Table, batch, check, delete, from, insert, insertIfNewReturning, mayLoseAnswers, newDatabase, onDeleteCascade, rows, select, table, unique, update, updateFrom, upsert, upsertReturning)
 
 type Item = { id :: Int, stock :: Int }
 type Order = { id :: Int, waiting :: Boolean }
@@ -143,3 +144,21 @@ upsertViolatesCheck = everyOrder do
   items <- table db [ check "in_stock" \i -> i.stock >= 0, unique "items.id" _.id ] [ { id: 1, stock: 0 } ]
   _ <- batch db "decrement" (upsert items "items.id" { id: 1, stock: 0 } \i -> i { stock = i.stock - 1 })
   liftEffect (rows items) <#> (_ == [ { id: 1, stock: -1 } ])
+
+-- | `insertIfNewReturning` returns `Nothing` when a unique conflict skips the insert.
+insertIfNewReturningAlwaysJust :: EveryOrder
+insertIfNewReturningAlwaysJust = everyOrder do
+  db <- newDatabase
+  items <- table db [ unique "items.id" _.id ] [ { id: 1, stock: 5 } ]
+  res <- batch db "dup" (insertIfNewReturning items { id: 1, stock: 9 })
+  pure case res of
+    Right row -> isJust row
+    Left _ -> false
+
+-- | `upsertReturning` returns the updated row, not the pre-update row.
+upsertReturningStale :: EveryOrder
+upsertReturningStale = everyOrder do
+  db <- newDatabase
+  items <- table db [ unique "items.id" _.id ] [ { id: 1, stock: 5 } ]
+  res <- batch db "bump" (upsertReturning items "items.id" { id: 1, stock: 1 } \old -> old { stock = old.stock + 2 })
+  pure (res == Right { id: 1, stock: 5 })

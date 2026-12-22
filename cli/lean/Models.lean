@@ -193,6 +193,10 @@ theorem js.mod_toInt (x y : Int32) (h : y ≠ 0) : (Data.EuclideanRing.intMod x 
 @[inline] def Data.Ord.«lessThanOrEq.Data.Ord.ordInt» (x y : Int32) := decide (x ≤ y)
 @[inline] def Data.Ord.«greaterThan.Data.Ord.ordInt» (x y : Int32) := decide (x > y)
 @[inline] def Data.Ord.«greaterThanOrEq.Data.Ord.ordInt» (x y : Int32) := decide (x ≥ y)
+@[inline] def Data.Ord.«lessThan.Data.Ord.ordChar» (x y : UInt16) := decide (x < y)
+@[inline] def Data.Ord.«lessThanOrEq.Data.Ord.ordChar» (x y : UInt16) := decide (x ≤ y)
+@[inline] def Data.Ord.«greaterThan.Data.Ord.ordChar» (x y : UInt16) := decide (x > y)
+@[inline] def Data.Ord.«greaterThanOrEq.Data.Ord.ordChar» (x y : UInt16) := decide (x ≥ y)
 @[inline] def Data.Ord.«lessThan.Data.Ord.ordNumber» (x y : Float) := decide (x < y)
 @[inline] def Data.Ord.«lessThanOrEq.Data.Ord.ordNumber» (x y : Float) := decide (x ≤ y)
 -- The compiler turns these into JavaScript operators, which treat NaN and -0.0 unlike
@@ -867,6 +871,319 @@ elab "ps_compute" : tactic =>
   withTheReader Core.Context (fun context => { context with maxHeartbeats := context.maxHeartbeats / 4 }) do
     evalTactic (← `(tactic| ps_quietly ((try simp_all); (repeat ps_unfold); first | done | ps_same | grind)))
 
+-- Splits small bounded `Int` / `Char` ranges and finite equality disjunctions automatically.
+def js.int32_cases (lo : Int) : Nat → (Int32 → Prop) → Prop
+  | 0, _ => True
+  | n + 1, P => P (Int32.ofInt lo) ∧ js.int32_cases (lo + 1) n P
+
+theorem js.int32_by_cases (x : Int32) (lo : Int) (n : Nat)
+    (hlo : lo ≤ x.toInt) (hhi : x.toInt < lo + n)
+    {P : Int32 → Prop} (hall : js.int32_cases lo n P) : P x := by
+  induction n generalizing lo with
+  | zero => omega
+  | succ n ih =>
+    rcases hall with ⟨h0, hrest⟩
+    by_cases h : x.toInt = lo
+    · have heq : x = Int32.ofInt lo := by
+        apply Int32.toInt_inj.mp
+        have := Int32.le_toInt x
+        have := Int32.toInt_lt x
+        rw [Int32.toInt_ofInt_of_le] <;> omega
+      rwa [heq]
+    · exact ih (lo + 1) (by omega) (by omega) hrest
+
+def js.uint16_cases (lo : Nat) : Nat → (UInt16 → Prop) → Prop
+  | 0, _ => True
+  | n + 1, P => P (UInt16.ofNat lo) ∧ js.uint16_cases (lo + 1) n P
+
+theorem js.uint16_by_cases (x : UInt16) (lo n : Nat)
+    (hlo : lo ≤ x.toNat) (hhi : x.toNat < lo + n)
+    {P : UInt16 → Prop} (hall : js.uint16_cases lo n P) : P x := by
+  induction n generalizing lo with
+  | zero => omega
+  | succ n ih =>
+    rcases hall with ⟨h0, hrest⟩
+    by_cases h : x.toNat = lo
+    · have heq : x = UInt16.ofNat lo := by rw [← h, UInt16.ofNat_toNat]
+      rwa [heq]
+    · exact ih (lo + 1) (by omega) (by omega) hrest
+
+section Bounded
+open Lean Meta Elab Tactic
+
+private def maxBoundedCases : Nat := 64
+
+private def parseInt32Lit (e : Expr) : MetaM (Option Int) := do
+  if e.hasFVar || e.hasMVar then return none
+  try
+    let toInt ← mkAppM ``Int32.toInt #[e]
+    let reduced ← withTransparency .all (whnf toInt)
+    if reduced.isAppOfArity ``Int.ofNat 1 then
+      let arg ← withTransparency .all (whnf (reduced.getArg! 0))
+      if let some n := arg.rawNatLit? then return some (Int.ofNat n)
+    if reduced.isAppOfArity ``Int.negSucc 1 then
+      let arg ← withTransparency .all (whnf (reduced.getArg! 0))
+      if let some n := arg.rawNatLit? then return some (Int.negSucc n)
+    return none
+  catch _ => return none
+
+private def parseUInt16Lit (e : Expr) : MetaM (Option Nat) := do
+  if e.hasFVar || e.hasMVar then return none
+  try
+    let toNat ← mkAppM ``UInt16.toNat #[e]
+    let reduced ← withTransparency .all (whnf toNat)
+    return reduced.rawNatLit?
+  catch _ => return none
+
+private def updateBound (m : Std.HashMap FVarId (Option Int × Option Int)) (v : FVarId)
+    (lo? hi? : Option Int) : Std.HashMap FVarId (Option Int × Option Int) :=
+  let (oldLo, oldHi) := m.getD v (none, none)
+  let newLo := match oldLo, lo? with
+    | some a, some b => some (max a b)
+    | some a, none => some a
+    | none, some b => some b
+    | none, none => none
+  let newHi := match oldHi, hi? with
+    | some a, some b => some (min a b)
+    | some a, none => some a
+    | none, some b => some b
+    | none, none => none
+  m.insert v (newLo, newHi)
+
+private def extractBound (parseLit : Expr → MetaM (Option Int)) (tyName : Name) (prop : Expr)
+    (m : Std.HashMap FVarId (Option Int × Option Int)) : MetaM (Std.HashMap FVarId (Option Int × Option Int)) := do
+  let prop ← whnfR prop
+  let isTy (e : Expr) : MetaM Bool := do
+    return (← whnfR (← inferType e)).isConstOf tyName
+  let addRel (op : Name) (lhs rhs : Expr) (neg : Bool) : MetaM (Std.HashMap FVarId (Option Int × Option Int)) := do
+    let (isLt, a, b) ← match op with
+      | ``LT.lt => pure (if neg then (false, rhs, lhs) else (true, lhs, rhs))
+      | ``LE.le => pure (if neg then (true, rhs, lhs) else (false, lhs, rhs))
+      | ``GT.gt => pure (if neg then (false, lhs, rhs) else (true, rhs, lhs))
+      | ``GE.ge => pure (if neg then (true, lhs, rhs) else (false, rhs, lhs))
+      | _ => return m
+    let a ← whnfR a
+    let b ← whnfR b
+    if a.isFVar && (← isTy a) then
+      if let some k ← parseLit b then
+        return updateBound m a.fvarId! none (some (if isLt then k - 1 else k))
+    if b.isFVar && (← isTy b) then
+      if let some k ← parseLit a then
+        return updateBound m b.fvarId! (some (if isLt then k + 1 else k)) none
+    return m
+  if prop.isAppOfArity ``Not 1 then
+    let inner ← whnfR (prop.getArg! 0)
+    if inner.getAppNumArgs == 4 then
+      let fn := inner.getAppFn.constName?.getD .anonymous
+      return ← addRel fn (inner.getArg! 2) (inner.getArg! 3) true
+    return m
+  if prop.isAppOfArity ``Eq 3 then
+    let a ← whnfR (prop.getArg! 1)
+    let b ← whnfR (prop.getArg! 2)
+    if a.isFVar && (← isTy a) then
+      if let some k ← parseLit b then return updateBound m a.fvarId! (some k) (some k)
+    if b.isFVar && (← isTy b) then
+      if let some k ← parseLit a then return updateBound m b.fvarId! (some k) (some k)
+    return m
+  if prop.getAppNumArgs == 4 then
+    let fn := prop.getAppFn.constName?.getD .anonymous
+    return ← addRel fn (prop.getArg! 2) (prop.getArg! 3) false
+  return m
+
+private partial def collectConjuncts (e : Expr) (acc : Array Expr := #[]) : MetaM (Array Expr) := do
+  let e ← whnfR e
+  if e.isAppOfArity ``And 2 then
+    let acc ← collectConjuncts (e.getArg! 0) acc
+    collectConjuncts (e.getArg! 1) acc
+  else
+    return acc.push e
+
+private partial def finiteOrCost (e : Expr) : MetaM (Option Nat) := do
+  let e ← whnfR e
+  if e.isAppOfArity ``Or 2 then
+    let some l ← finiteOrCost (e.getArg! 0) | return none
+    let some r ← finiteOrCost (e.getArg! 1) | return none
+    return some (l + r)
+  if e.isAppOfArity ``And 2 then
+    let parts ← collectConjuncts e
+    let mut im : Std.HashMap FVarId (Option Int × Option Int) := {}
+    let mut cm : Std.HashMap FVarId (Option Int × Option Int) := {}
+    for p in parts do
+      im ← extractBound parseInt32Lit ``Int32 p im
+      cm ← extractBound (fun x => return (← parseUInt16Lit x).map Int.ofNat) ``UInt16 p cm
+    let mut best : Option Nat := none
+    for (_, (lo?, hi?)) in im.toList do
+      if let (some lo, some hi) := (lo?, hi?) then
+        let lo' := max lo (-2147483648)
+        let hi' := min hi 2147483647
+        let cnt := if hi' < lo' then 0 else (hi' - lo' + 1).toNat
+        if cnt ≤ maxBoundedCases && (best.isNone || cnt < best.get!) then best := some (max cnt 1)
+    for (_, (lo?, hi?)) in cm.toList do
+      if let (some lo, some hi) := (lo?, hi?) then
+        let lo' := max lo 0
+        let hi' := min hi 65535
+        let cnt := if hi' < lo' then 0 else (hi' - lo' + 1).toNat
+        if cnt ≤ maxBoundedCases && (best.isNone || cnt < best.get!) then best := some (max cnt 1)
+    return best
+  if e.isAppOfArity ``Eq 3 then
+    let a ← whnfR (e.getArg! 1)
+    let b ← whnfR (e.getArg! 2)
+    if a.isFVar && !b.hasFVar then return some 1
+    if b.isFVar && !a.hasFVar then return some 1
+  return none
+
+private def closeLeaf : TacticM Unit := do
+  evalTactic (← `(tactic| first
+    | ps_same
+    | grind
+    | decide +kernel
+    | (simp_all <;> grind)
+    | ps_compute))
+
+private partial def splitBounded (budgetRef : IO.Ref Nat) : TacticM Unit := do
+  if (← budgetRef.get) == 0 then throwError "bounded case budget exceeded"
+  try evalTactic (← `(tactic| simp only [
+    Proof.implies, Proof.holds, Proof.equals,
+    Data.HeytingAlgebra.boolConj, Data.HeytingAlgebra.boolDisj, Data.HeytingAlgebra.boolNot,
+    Data.Eq.eqIntImpl, Data.Eq.eqCharImpl, Data.Eq.eqBooleanImpl, Data.Eq.eqStringImpl,
+    Data.Eq.«notEq.Data.Eq.eqInt», Data.Eq.«notEq.Data.Eq.eqChar»,
+    Data.Ord.«lessThan.Data.Ord.ordInt», Data.Ord.«lessThanOrEq.Data.Ord.ordInt»,
+    Data.Ord.«greaterThan.Data.Ord.ordInt», Data.Ord.«greaterThanOrEq.Data.Ord.ordInt»,
+    Data.Ord.«lessThan.Data.Ord.ordChar», Data.Ord.«lessThanOrEq.Data.Ord.ordChar»,
+    Data.Ord.«greaterThan.Data.Ord.ordChar», Data.Ord.«greaterThanOrEq.Data.Ord.ordChar»,
+    Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+    decide_eq_true_eq, decide_eq_false_iff_not] at *)) catch _ => pure ()
+  try evalTactic (← `(tactic| repeat intro)) catch _ => pure ()
+  let mut splitAnd := true
+  while splitAnd do
+    splitAnd := false
+    let found? ← withMainContext do
+      for decl in ← getLCtx do
+        if decl.isImplementationDetail then continue
+        if (← whnfR decl.type).isAppOfArity ``And 2 then
+          return some decl.fvarId
+      return none
+    if let some fv := found? then
+      let g ← getMainGoal
+      let #[sg] ← g.cases fv | throwError "expected single And subgoal"
+      setGoals [sg.mvarId]
+      splitAnd := true
+  let remaining ← budgetRef.get
+  let bestOr ← withMainContext do
+    let mut best : Option (FVarId × Nat) := none
+    for decl in ← getLCtx do
+      if decl.isImplementationDetail then continue
+      if (← whnfR decl.type).isAppOfArity ``Or 2 then
+        if let some cost ← finiteOrCost decl.type then
+          if cost ≤ remaining && (best.isNone || cost < best.get!.2) then
+            best := some (decl.fvarId, cost)
+    return best
+  if let some (fvarId, _) := bestOr then
+    let g ← getMainGoal
+    let subgoals ← g.cases fvarId
+    for sg in subgoals do
+      setGoals [sg.mvarId]
+      let rem ← budgetRef.get
+      if rem == 0 then throwError "bounded case budget exceeded"
+      try
+        closeLeaf
+        budgetRef.modify (· - 1)
+      catch _ =>
+        splitBounded budgetRef
+    setGoals []
+    return
+  let best ← withMainContext do
+    let mut intBounds : Std.HashMap FVarId (Option Int × Option Int) := {}
+    let mut charBounds : Std.HashMap FVarId (Option Int × Option Int) := {}
+    for decl in ← getLCtx do
+      if decl.isImplementationDetail then continue
+      let ty ← whnfR decl.type
+      if ty.isConstOf ``UInt16 then
+        charBounds := updateBound charBounds decl.fvarId (some 0) none
+      intBounds ← extractBound parseInt32Lit ``Int32 decl.type intBounds
+      charBounds ← extractBound (fun e => return (← parseUInt16Lit e).map Int.ofNat) ``UInt16 decl.type charBounds
+    let mut res : Option (Bool × FVarId × Int × Nat) := none
+    for (fv, (lo?, hi?)) in intBounds.toList do
+      if let (some lo, some hi) := (lo?, hi?) then
+        let lo' := max lo (-2147483648)
+        let hi' := min hi 2147483647
+        let cnt := if hi' < lo' then 0 else (hi' - lo' + 1).toNat
+        if cnt ≤ remaining && (res.isNone || cnt < res.get!.2.2.2) then
+          res := some (false, fv, lo', cnt)
+    for (fv, (lo?, hi?)) in charBounds.toList do
+      if let (some lo, some hi) := (lo?, hi?) then
+        let lo' := max lo 0
+        let hi' := min hi 65535
+        let cnt := if hi' < lo' then 0 else (hi' - lo' + 1).toNat
+        if cnt ≤ remaining && (res.isNone || cnt < res.get!.2.2.2) then
+          res := some (true, fv, lo', cnt)
+    return res
+  let some (isChar, fv, lo, cnt) := best | throwError "no small bounded integer variable"
+  let gAll ← withMainContext do
+    let xExpr := mkFVar fv
+    let g ← getMainGoal
+    let proveAux (prop : Expr) : TacticM Expr := do
+      let m ← mkFreshExprMVar prop
+      let saved ← getGoals
+      setGoals [m.mvarId!]
+      try
+        evalTactic (← `(tactic| first | grind | omega | (simp_all <;> omega)))
+        if !(← getGoals).isEmpty then throwError "aux not closed"
+      finally
+        setGoals saved
+      instantiateMVars m
+    let (lemmaName, loExpr, hloProof, hhiProof) ← if !isChar then do
+      let loExpr := toExpr lo
+      let nExpr := toExpr cnt
+      let xToInt ← mkAppM ``Int32.toInt #[xExpr]
+      let hloProp ← mkAppM ``LE.le #[loExpr, xToInt]
+      let hiBound ← mkAppM ``HAdd.hAdd #[loExpr, ← mkAppM ``Int.ofNat #[nExpr]]
+      let hhiProp ← mkAppM ``LT.lt #[xToInt, hiBound]
+      pure (``js.int32_by_cases, loExpr, ← proveAux hloProp, ← proveAux hhiProp)
+    else do
+      let loNat := lo.toNat
+      let loExpr := toExpr loNat
+      let nExpr := toExpr cnt
+      let xToNat ← mkAppM ``UInt16.toNat #[xExpr]
+      let hloProp ← mkAppM ``LE.le #[loExpr, xToNat]
+      let hiBound ← mkAppM ``HAdd.hAdd #[loExpr, nExpr]
+      let hhiProp ← mkAppM ``LT.lt #[xToNat, hiBound]
+      pure (``js.uint16_by_cases, loExpr, ← proveAux hloProp, ← proveAux hhiProp)
+    let depHyps := (← getLCtx).foldl (init := #[]) fun acc d =>
+      if d.fvarId != fv && !d.isImplementationDetail && d.type.containsFVar fv then acc.push d.fvarId else acc
+    let (_, g1) ← g.revert depHyps (preserveOrder := true)
+    g1.withContext do
+      let target ← g1.getType
+      let P ← mkLambdaFVars #[xExpr] target
+      let casesFn := if !isChar then ``js.int32_cases else ``js.uint16_cases
+      let casesProp ← mkAppM casesFn #[loExpr, toExpr cnt, P]
+      let mAll ← mkFreshExprMVar casesProp
+      let proof ← mkAppOptM lemmaName #[some xExpr, some loExpr, some (toExpr cnt), some hloProof, some hhiProof, some P, some mAll]
+      g1.assign proof
+      return mAll.mvarId!
+  let mut cur := gAll
+  for _ in [0:cnt] do
+    setGoals [cur]
+    let [gHead, gTail] ← cur.applyConst ``And.intro | throwError "expected conjunction"
+    setGoals [gHead]
+    let rem ← budgetRef.get
+    if rem == 0 then throwError "bounded case budget exceeded"
+    try
+      closeLeaf
+      budgetRef.modify (· - 1)
+    catch _ =>
+      splitBounded budgetRef
+    cur := gTail
+  setGoals [cur]
+  let _ ← cur.applyConst ``True.intro
+  setGoals []
+
+elab "ps_bounded" : tactic =>
+  withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats / 4 }) do
+    let budgetRef ← IO.mkRef maxBoundedCases
+    splitBounded budgetRef
+end Bounded
+
 -- Lean's automation, from the quickest to the most thorough. When none of it works, the
 -- last steps leave the simplified goal behind for the error message.
 macro "ps_close" : tactic => `(tactic| first
@@ -879,6 +1196,7 @@ macro "ps_close" : tactic => `(tactic| first
   | ((fail_if_success ps_closed); ps_compute)
   | ps_quietly (simp_all [js.bind_handle, js.catch_handle, js.pure_handle, js.throw_handle, js.handle_same, js.handle_unit, js.handle_handle]; done)
   | ps_quietly (grind [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, js.div_toInt, js.mod_toInt, Int32.lt_iff_toInt_lt, Int32.le_iff_toInt_le])
+  | ps_quietly ps_bounded
   | simp_all
   | skip)
 

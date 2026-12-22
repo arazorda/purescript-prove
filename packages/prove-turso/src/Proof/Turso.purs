@@ -21,6 +21,8 @@ module Proof.Turso
   , insertFromReturning
   , insertIfNew
   , insertIfNewFrom
+  , insertIfNewFromReturning
+  , insertIfNewReturning
   , insertReturning
   , mayLoseAnswers
   , newDatabase
@@ -41,6 +43,8 @@ module Proof.Turso
   , updateReturning
   , upsert
   , upsertFrom
+  , upsertFromReturning
+  , upsertReturning
   ) where
 
 import Prelude
@@ -243,7 +247,8 @@ derive newtype instance Functor Query
 derive newtype instance Apply Query
 derive newtype instance Applicative Query
 
--- | All rows of a table.
+-- | All rows of a table. In real SQLite row order is unspecified without `ORDER BY`, so sort
+-- | explicitly (e.g. `Data.Array.sortWith`) before taking `head` or `last`.
 from :: forall row. Table row -> Query (Array row)
 from = Query <<< rows
 
@@ -293,7 +298,7 @@ batch (Database db) name (Batch run) = makeAff \done ->
     let
       takeBack = join <<< Ref.read
       -- If somebody still waits, it makes no difference whether it is lost or only late.
-      giveUp = do
+      giveUp = whenM (Ref.read waiting) do
         Ref.write false waiting
         unlessM (Ref.read happened) $ outside do
           later (name <> " gets lost") (takeBack arrival) >>= flip Ref.write loss
@@ -326,6 +331,11 @@ insertReturning t row = row <$ insert t row
 insertIfNew :: forall row. Table row -> row -> Batch Int
 insertIfNew t row = insertIfNewFrom t (pure [ row ])
 
+-- | `INSERT ... ON CONFLICT DO NOTHING RETURNING *`. Returns `Just row` if inserted, or `Nothing`
+-- | if skipped due to a unique conflict.
+insertIfNewReturning :: forall row. Table row -> row -> Batch (Maybe row)
+insertIfNewReturning t row = head <$> insertIfNewFromReturning t (pure [ row ])
+
 -- | `INSERT ... SELECT`, in this order.
 insertFrom :: forall row. Table row -> Query (Array row) -> Batch Int
 insertFrom t query = length <$> insertFromReturning t query
@@ -335,13 +345,18 @@ insertFromReturning :: forall row. Table row -> Query (Array row) -> Batch (Arra
 insertFromReturning t query = change query t \new before ->
   Right ((\now -> { now, touched: not (null new), result: new }) <$> foldM (\now row -> maybe (Right (snoc now row)) Left (broken t now row)) before new)
 
+-- | `INSERT ... SELECT ... ON CONFLICT DO NOTHING`.
 insertIfNewFrom :: forall row. Table row -> Query (Array row) -> Batch Int
-insertIfNewFrom t query = change query t \new before ->
-  Right ((\{ now, count } -> { now, touched: count > 0, result: count }) <$> foldM add { now: before, count: 0 } new)
+insertIfNewFrom t query = length <$> insertIfNewFromReturning t query
+
+-- | `INSERT ... SELECT ... ON CONFLICT DO NOTHING RETURNING *`, returning only the inserted rows.
+insertIfNewFromReturning :: forall row. Table row -> Query (Array row) -> Batch (Array row)
+insertIfNewFromReturning t query = change query t \new before ->
+  Right ((\{ now, inserted } -> { now, touched: not (null inserted), result: inserted }) <$> foldM add { now: before, inserted: [] } new)
   where
-  add { now, count } row = case broken t now row of
-    Nothing -> Right { now: snoc now row, count: count + 1 }
-    Just (Unique _) -> Right { now, count }
+  add { now, inserted } row = case broken t now row of
+    Nothing -> Right { now: snoc now row, inserted: snoc inserted row }
+    Just (Unique _) -> Right { now, inserted }
     Just other -> Left other
 
 -- | `INSERT ... ON CONFLICT (<target>) DO UPDATE`, where `target` is the name of a `unique`
@@ -349,16 +364,26 @@ insertIfNewFrom t query = change query t \new before ->
 upsert :: forall row. Table row -> String -> row -> (row -> row) -> Batch Int
 upsert t target row f = upsertFrom t target (pure [ row ]) (\old _ -> f old)
 
+-- | `INSERT ... ON CONFLICT (<target>) DO UPDATE ... RETURNING *`, returning the inserted or
+-- | updated row.
+upsertReturning :: forall row. Table row -> String -> row -> (row -> row) -> Batch row
+upsertReturning t target row f = fromMaybe row <<< head <$> upsertFromReturning t target (pure [ row ]) (\old _ -> f old)
+
 -- | `INSERT ... SELECT ... ON CONFLICT (<target>) DO UPDATE`, where the update function
 -- | receives the existing conflicting row and the incoming (`excluded`) row.
 upsertFrom :: forall row. Table row -> String -> Query (Array row) -> (row -> row -> row) -> Batch Int
-upsertFrom t@(Table { checks, uniques }) target query f = case find (\u -> u.name == target) uniques of
+upsertFrom t target query f = length <$> upsertFromReturning t target query f
+
+-- | `INSERT ... SELECT ... ON CONFLICT (<target>) DO UPDATE ... RETURNING *`, returning each
+-- | inserted or updated row in statement order.
+upsertFromReturning :: forall row. Table row -> String -> Query (Array row) -> (row -> row -> row) -> Batch (Array row)
+upsertFromReturning t@(Table { checks, uniques }) target query f = case find (\u -> u.name == target) uniques of
   Nothing -> Batch \_ -> throw ("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint: " <> target)
   Just arbiter -> change query t \incoming before ->
-    Right ((\{ now, count } -> { now, touched: count > 0, result: count }) <$> foldM step { now: before, count: 0 } incoming)
+    Right ((\{ now, affected } -> { now, touched: not (null affected), result: affected }) <$> foldM step { now: before, affected: [] } incoming)
     where
     others = filter (\u -> u.name /= target) uniques
-    step { now, count } row =
+    step { now, affected } row =
       case find (\c -> not (c.holds row)) checks of
         Just { name } -> Left (Check name)
         Nothing -> case findIndex (arbiter.same row) now of
@@ -371,10 +396,10 @@ upsertFrom t@(Table { checks, uniques }) target query f = case find (\u -> u.nam
               in
                 case broken t rest updated of
                   Just violation -> Left violation
-                  Nothing -> Right { now: fromMaybe now (updateAt idx updated now), count: count + 1 }
+                  Nothing -> Right { now: fromMaybe now (updateAt idx updated now), affected: snoc affected updated }
           Nothing -> case find (\u -> any (u.same row) now) others of
             Just { name } -> Left (Unique name)
-            Nothing -> Right { now: snoc now row, count: count + 1 }
+            Nothing -> Right { now: snoc now row, affected: snoc affected row }
 
 -- | `UPDATE ... WHERE`.
 update :: forall row. Table row -> (row -> Boolean) -> (row -> row) -> Batch Int

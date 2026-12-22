@@ -63,7 +63,7 @@ main = report do
     equal "Control.Monad.ST.Global" "" =<< liftEffect (checkAstInstrumentation "Control.Monad.ST.Global" "index.js")
   test "every order is tried if purs-backend-es is another one" do
     { unknown } <- toAffE (pretendingImpl "v9.9.9" (buildImpl [ "Test.Skipping" ]))
-    equal "reasons" [ "`purs-backend-es` v9.9.9, which may do something that this doesn't know" ] (concat unknown)
+    equal "reasons" [ "`purs-backend-es` v9.9.9, which isn't tested (only v1.4.3 is)" ] (concat unknown)
   { folder, unknown } <- toAffE (buildImpl [ "Test.Skipping", "Test.Database.Model" ])
   equal "reasons" [] (concat unknown)
   parSequence_

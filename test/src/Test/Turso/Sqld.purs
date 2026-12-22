@@ -99,7 +99,9 @@ sql = case _ of
   InsertItem row -> item row
   InsertItemReturning row -> item row <> " returning id, u, v, n"
   InsertItemIfNew row -> item row <> ifNew
+  InsertItemIfNewReturning row -> item row <> ifNew <> " returning id, u, v, n"
   UpsertItem row delta -> item row <> " on conflict (id) do update set n = items.n + " <> show delta
+  UpsertItemReturning row delta -> item row <> " on conflict (id) do update set n = items.n + " <> show delta <> " returning id, u, v, n"
   UpsertItemByU row -> item row <> " on conflict (u) do update set n = excluded.n, v = excluded.v"
   InsertLine row -> line row
   InsertLineIfNew row -> line row <> ifNew
@@ -107,7 +109,9 @@ sql = case _ of
   InsertNote row -> note row
   InsertLines n -> linesFor n
   InsertLinesIfNew n -> linesFor n <> ifNew
+  InsertLinesIfNewReturning n -> linesFor n <> ifNew <> " returning id, item, n"
   UpsertLines n -> linesFor n <> " on conflict (id) do update set item = excluded.item, n = lines.n + excluded.n"
+  UpsertLinesReturning n -> linesFor n <> " on conflict (id) do update set item = excluded.item, n = lines.n + excluded.n returning id, item, n"
   Add { from, more } -> "update items set n = n + " <> show more <> " where n >= " <> show from
   SetU id u -> "update items set u = " <> nullable u <> " where id = " <> show id
   SetBoth id new -> "update items set u = " <> show new <> ", v = " <> show new <> " where id = " <> show id

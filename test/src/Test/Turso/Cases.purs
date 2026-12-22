@@ -26,7 +26,9 @@ data Statement
   | InsertItem Item
   | InsertItemReturning Item
   | InsertItemIfNew Item
+  | InsertItemIfNewReturning Item
   | UpsertItem Item Int
+  | UpsertItemReturning Item Int
   | UpsertItemByU Item
   | InsertLine Line
   | InsertLineIfNew Line
@@ -35,7 +37,9 @@ data Statement
   -- One line for each item with this `n`.
   | InsertLines Int
   | InsertLinesIfNew Int
+  | InsertLinesIfNewReturning Int
   | UpsertLines Int
+  | UpsertLinesReturning Int
   -- To the items with at least this `n`.
   | Add { from :: Int, more :: Int }
   -- The rest is about one item or line.
@@ -93,7 +97,9 @@ cases = do
       , InsertItem <$> item
       , InsertItemReturning <$> item
       , InsertItemIfNew <$> item
+      , InsertItemIfNewReturning <$> item
       , UpsertItem <$> item <*> oneOf random [ 1, -1, 2 ]
+      , UpsertItemReturning <$> item <*> oneOf random [ 1, -1, 2 ]
       , UpsertItemByU <$> item
       , InsertLine <$> line
       , InsertLineIfNew <$> line
@@ -101,7 +107,9 @@ cases = do
       , InsertNote <$> note
       , InsertLines <$> from1 4
       , InsertLinesIfNew <$> from1 4
+      , InsertLinesIfNewReturning <$> from1 4
       , UpsertLines <$> from1 4
+      , UpsertLinesReturning <$> from1 4
       , (\from more -> Add { from, more }) <$> from1 3 <*> oneOf random [ 1, 2, -1, -2 ]
       , SetU <$> from1 4 <*> maybe' 4
       , SetBoth <$> from1 4 <*> from1 4
@@ -127,6 +135,10 @@ reads = case _ of
   Tags -> true
   Notes -> true
   InsertItemReturning _ -> true
+  InsertItemIfNewReturning _ -> true
+  UpsertItemReturning _ _ -> true
+  InsertLinesIfNewReturning _ -> true
+  UpsertLinesReturning _ -> true
   BumpItemReturning _ _ -> true
   DeleteItemReturning _ -> true
   _ -> false

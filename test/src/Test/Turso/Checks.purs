@@ -9,7 +9,7 @@ import Data.String (Pattern(..), contains)
 import Effect (Effect)
 import Effect.Class (liftEffect)
 import Proof.Concurrent (everyOrder)
-import Proof.Turso (Violation(..), batch, check, delete, deleteReturning, insert, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, references, rows, table, unique, update, updateReturning, upsert, upsertFrom)
+import Proof.Turso (Violation(..), batch, check, delete, deleteReturning, insert, insertIfNewFromReturning, insertIfNewReturning, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, references, rows, table, unique, update, updateReturning, upsert, upsertFrom, upsertFromReturning, upsertReturning)
 import Test.Explorer (explore)
 import Test.Report (equal, holds, report, test)
 
@@ -94,6 +94,32 @@ main = report do
         in { ins, upd, del }
       saved <- liftEffect (rows t)
       pure (res == Right { ins: { id: 2, n: 20 }, upd: [ { id: 2, n: 25 } ], del: [ { id: 1, n: 10 } ] } && saved == [ { id: 2, n: 25 } ])
+    equal text "checked" verdict
+
+  test "insertIfNewReturning and upsertReturning return only affected rows" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      t <- table db [ check "pos" (\r -> r.n >= 1), unique "t.id" _.id ] [ { id: 1, n: 10 } ]
+      res <- batch db "returning" ado
+        skipped <- insertIfNewReturning t { id: 1, n: 99 }
+        added <- insertIfNewReturning t { id: 2, n: 20 }
+        batchAdd <- insertIfNewFromReturning t (pure [ { id: 2, n: 1 }, { id: 3, n: 30 } ])
+        upNew <- upsertReturning t "t.id" { id: 4, n: 40 } \old -> old { n = old.n + 1 }
+        upOld <- upsertReturning t "t.id" { id: 1, n: 5 } \old -> old { n = old.n + 5 }
+        upSelf <- upsertFromReturning t "t.id" (pure [ { id: 5, n: 2 }, { id: 5, n: 3 } ]) \old ex -> old { n = old.n + ex.n }
+        in { skipped, added, batchAdd, upNew, upOld, upSelf }
+      saved <- liftEffect (rows t)
+      pure
+        ( res == Right
+            { skipped: Nothing
+            , added: Just { id: 2, n: 20 }
+            , batchAdd: [ { id: 3, n: 30 } ]
+            , upNew: { id: 4, n: 40 }
+            , upOld: { id: 1, n: 15 }
+            , upSelf: [ { id: 5, n: 2 }, { id: 5, n: 5 } ]
+            }
+            && saved == [ { id: 1, n: 15 }, { id: 2, n: 20 }, { id: 3, n: 30 }, { id: 4, n: 40 }, { id: 5, n: 5 } ]
+        )
     equal text "checked" verdict
 
   test "multi-level onDeleteCascade and onDeleteSetNull roll back atomically on failure" do

@@ -129,9 +129,12 @@ main = report $ parSequence_
 
       first <- check "test-olean" [ "-p", "prove-examples", "Loops.Proofs" ]
       equal first.text 0 first.status
+      openBefore <- liftEffect (fileMtime ".purs-prove/test-olean/.prove/open/Loops.Proofs.purs")
       liftEffect (removeFile ".purs-prove/test-olean/.prove/ps_models.olean")
       second <- check "test-olean" [ "-p", "prove-examples", "Loops.Proofs" ]
       equal second.text 0 second.status
+      openAfter <- liftEffect (fileMtime ".purs-prove/test-olean/.prove/open/Loops.Proofs.purs")
+      equal "unchanged opened module is not rewritten" openBefore openAfter
       oleanExists <- liftEffect (fileExists ".purs-prove/test-olean/.prove/ps_models.olean")
       equal "ps_models.olean was regenerated" true oleanExists
   , test "checks say the same after purs-backend-es" do
@@ -165,3 +168,5 @@ foreign import falseIn :: String -> Array String -> Effect (Promise (Array Strin
 foreign import removeFile :: String -> Effect Unit
 
 foreign import fileExists :: String -> Effect Boolean
+
+foreign import fileMtime :: String -> Effect Number

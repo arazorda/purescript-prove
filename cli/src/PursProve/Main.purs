@@ -31,7 +31,7 @@ import Effect.Console as Console
 import Effect.Exception (message, throw)
 import Node.Encoding (Encoding(..))
 import Node.FS.Perms (all, mkPerms)
-import Node.FS.Sync (exists, mkdir', readTextFile, readdir, writeTextFile)
+import Node.FS.Sync (exists, mkdir', readTextFile, readdir, unlink, writeTextFile)
 import Node.Process as Process
 import PursProve.Check (render)
 import PursProve.CoreFn (decodeModule)
@@ -174,14 +174,22 @@ load options = do
   -- The compiler only describes what a module exports. To learn the types of the rest, it
   -- gets a copy of the module without its export list, with everything on the line it was.
   open = joinPath [ options.output, ".prove", "open" ]
+  writeIfChanged path content = do
+    already <- exists path
+    same <- if already then (_ == content) <$> readTextFile UTF8 path else pure false
+    unless same (writeTextFile UTF8 path content)
   copyOf core = do
     source <- readTextFile UTF8 core.path
     opened <- maybe (throw (core.path <> ": can't tell what this module exports")) pure (openSource source)
     let file = joinPath [ open, core.name ]
-    writeTextFile UTF8 (file <> ".purs") opened
+    writeIfChanged (file <> ".purs") opened
     for_ (stripSuffix (Pattern ".purs") core.path) \path -> do
       isForeign <- exists (path <> ".js")
-      when isForeign (writeTextFile UTF8 (file <> ".js") =<< readTextFile UTF8 (path <> ".js"))
+      let targetJs = file <> ".js"
+      if isForeign then
+        writeIfChanged targetJs =<< readTextFile UTF8 (path <> ".js")
+      else
+        whenM (exists targetJs) (unlink targetJs)
     pure (file <> ".purs")
 
   textOf folder file = liftEffect (readTextFile UTF8 (joinPath [ options.output, folder, file ]))

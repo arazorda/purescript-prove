@@ -99,6 +99,6 @@ export const build = async (output, checks, args) => {
     }
     return false;
   };
-  const always = versions.includes(version) ? [] : [`\`purs-backend-es\` ${version}, which may do something that this doesn't know`];
+  const always = versions.includes(version) ? [] : [`\`purs-backend-es\` ${version}, which isn't tested (only ${versions.join(", ")} is)`];
   return { folder: to, unknown: checks.map((check) => [...always, ...(lasts(check) ? ["`toEffect` for `ST`"] : [])]) };
 };

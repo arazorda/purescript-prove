@@ -257,6 +257,29 @@ main = report do
       pure true
     equal "healed passes" "checked" recovered.verdict
     equal "can answer after heal" true =<< liftEffect (Ref.read healed)
+  test "concurrent duplicate heal calls still explore all interleavings under Source-DPOR" do
+    let
+      runWith skip = do
+        outcomes <- liftEffect (Ref.new Set.empty)
+        result <- explore { limit: 1000, samples: 0, seed: 1, skip } $ everyOrder do
+          a <- newProcess "a"
+          b <- newProcess "b"
+          heal <- partition a b
+          f1Done <- liftEffect (Ref.new false)
+          _ <- forkAff (Concurrent.anyTime "heal-1" *> liftEffect (heal *> Ref.write true f1Done))
+          _ <- forkAff (Concurrent.anyTime "heal-2" *> liftEffect heal)
+          start a "calling" do
+            res <- attempt (request b "ping" (pure unit))
+            seenF1 <- liftEffect (Ref.read f1Done)
+            liftEffect (Ref.modify_ (Set.insert (Tuple (isRight res) seenF1)) outcomes)
+          untilQuiet
+          pure true
+        equal ("verdict skip=" <> show skip) "checked" result.verdict
+        liftEffect (Ref.read outcomes)
+    all <- runWith false
+    skipped <- runWith true
+    equal "DPOR matches full search for concurrent heal" all skipped
+    holds "observes heal-2 healing before heal-1" (Set.member (Tuple true false) skipped)
   where
   time = do
     Milliseconds now' <- unInstant <$> now

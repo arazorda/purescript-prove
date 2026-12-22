@@ -373,7 +373,7 @@ what goes wrong otherwise.
 | `insert`, `insertIfNew`, `upsert` | `ON CONFLICT DO NOTHING` and `ON CONFLICT DO UPDATE`. Still fail for a `CHECK` or a foreign key |
 | `update`, `delete` | Like the ones before, say how many rows there were |
 | `insertFrom`, `insertIfNewFrom`, `upsertFrom`, `updateFrom`, `deleteFrom` | With a subquery, such as `from orders`, for `INSERT ... SELECT` or `WHERE id IN (SELECT ...)` |
-| `insertReturning`, `updateReturning`, `deleteReturning` (and `*FromReturning`) | Return the inserted, updated or deleted rows |
+| `insertReturning`, `insertIfNewReturning`, `upsertReturning`, `updateReturning`, `deleteReturning` (and `*FromReturning`) | Return the inserted, updated or deleted rows |
 | `onDeleteCascade`, `onDeleteSetNull`, `referencesOnDelete` | Foreign-key delete actions (`Restrict`, `Cascade`, `SetNull`) |
 | `select` | Reads in a batch. Several of them see the same state |
 | `mayLoseAnswers db` | The same database, where a batch may get no answer. It may have happened or not, or happen later, also when its process has crashed |
@@ -397,9 +397,15 @@ Some things to know:
 - **A `CHECK` lets `NULL` pass.** In SQL, `stock >= 0` is `NULL` if `stock` is, and that is fine for
   a `CHECK`. The function here gives a `Boolean`, so for a column that can be `NULL` it has to say
   `true` then. For the others there are `uniqueMaybe` and `referencesMaybe`.
-- **Rows have an order here, but not in SQL.** Add `ORDER BY` to your SQL where it matters. A check
-  fails if an update depends on which row changes first, such as `SET nth = nth + 1` where `nth` is
-  unique.
+- **Rows have an order here, but not in SQL.** Add `ORDER BY` to your SQL where it matters, and
+  sort explicitly in `Query` (e.g. `Array.head <<< Array.sortWith ... <$> from t`) instead of
+  relying on insertion order via `Array.head` / `Array.last`. For aggregates (`COUNT`, `SUM`) and
+  `CASE WHEN`, use standard PureScript functions (`Array.length`, `Foldable.sum`, `if`/`case`)
+  over `from t` and inside `update`. A check fails if an update depends on which row changes first,
+  such as `SET nth = nth + 1` where `nth` is unique.
+- **`insertIfNew` is `ON CONFLICT DO NOTHING`, not `INSERT OR IGNORE`.** `INSERT OR IGNORE` in
+  SQLite also swallows `CHECK` and `FOREIGN KEY` violations, whereas `insertIfNew` only ignores
+  `UNIQUE` conflicts.
 - **Subqueries are read before the statement changes anything.** In SQL, one in `SET` that is about
   both the row and its own table sees the rows that have changed already.
 

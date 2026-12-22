@@ -1,9 +1,12 @@
 module Features
   ( Tree(..) -- comment with ) inside export list
   , barField
+  , charDigit
   , classify
   , constantFn0
+  , digitChar
   , greet
+  , isOkStatus
   , largest
   , mirror
   , siblingLoops
@@ -72,3 +75,38 @@ constantFn0 = mkFn0 \_ -> hiddenAnswer
 
 hiddenAnswer :: Int
 hiddenAnswer = 42
+
+digitChar :: Int -> Char
+digitChar = case _ of
+  0 -> '0'
+  1 -> '1'
+  2 -> '2'
+  3 -> '3'
+  4 -> '4'
+  5 -> '5'
+  6 -> '6'
+  7 -> '7'
+  8 -> '8'
+  9 -> '9'
+  _ -> '?'
+
+charDigit :: Char -> Maybe Int
+charDigit = case _ of
+  '0' -> Just 0
+  '1' -> Just 1
+  '2' -> Just 2
+  '3' -> Just 3
+  '4' -> Just 4
+  '5' -> Just 5
+  '6' -> Just 6
+  '7' -> Just 7
+  '8' -> Just 8
+  '9' -> Just 9
+  _ -> Nothing
+
+isOkStatus :: Int -> Boolean
+isOkStatus = case _ of
+  200 -> true
+  201 -> true
+  204 -> true
+  _ -> false
