@@ -3,6 +3,7 @@ module Test.Database.Checks where
 
 import Prelude
 
+import Control.Alt ((<|>))
 import Control.Parallel (parSequence_, parTraverse_, parallel, sequential)
 import Data.Array (all, length, null)
 import Data.Either (Either(..), isRight)
@@ -10,13 +11,13 @@ import Data.Foldable (for_, sum)
 import Data.String (Pattern(..), contains)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Effect.Aff (attempt, error, forkAff, joinFiber, killFiber)
+import Effect.Aff (attempt, error, forkAff, joinFiber, killFiber, throwError)
 import Effect.Aff.AVar as AVar
 import Effect.Class (liftEffect)
 import Effect.Exception (message)
 import Effect.Ref as Ref
 import Proof.Concurrent (anyTime, everyOrder, untilQuiet)
-import Proof.Database (Isolation(..), delete, insert, insertIfNew, newDatabase, newDatabaseWith, rows, savepoint, select, selectForUpdate, selectForUpdateNoWait, selectForUpdateSkipLocked, table, transaction, unique, update, upsert, upsertOn)
+import Proof.Database (Isolation(..), delete, insert, insertIfNew, newDatabase, newDatabaseWith, rows, savepoint, select, selectForUpdate, selectForUpdateNoWait, selectForUpdateSkipLocked, table, transaction, unique, uniqueNamed, update, upsert, upsertOn)
 import Proof.Network (crash, newProcess, start)
 import Test.Explorer (explore)
 import Test.Report (equal, holds, report, test)
@@ -209,9 +210,9 @@ main = report do
   test "upsertOn updates on secondary unique constraint" do
     { verdict, text } <- explore options $ everyOrder do
       db <- newDatabase
-      users <- table db "users" _.id [ unique _.email ] [ { id: 1, email: "a@b", visits: 1 } ]
+      users <- table db "users" _.id [ uniqueNamed "email" _.email ] [ { id: 1, email: "a@b", visits: 1 } ]
       res <- transaction db ReadCommitted \tx ->
-        upsertOn tx users (unique _.email) { id: 99, email: "a@b", visits: 1 } \old -> old { visits = old.visits + 1 }
+        upsertOn tx users "email" { id: 99, email: "a@b", visits: 1 } \old -> old { visits = old.visits + 1 }
       saved <- liftEffect (rows users)
       pure (res == { id: 1, email: "a@b", visits: 2 } && saved == [ { id: 1, email: "a@b", visits: 2 } ])
     equal text "checked" verdict
@@ -264,4 +265,132 @@ main = report do
       finished <- liftEffect (Ref.read done)
       saved <- liftEffect (rows t)
       pure (finished && saved == [ { id: 1, n: 2 } ])
+    equal text "checked" verdict
+
+  test "a transaction that is cancelled as it gets a connection gives it back" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabaseWith { connections: 1 }
+      t <- table db "t" _.id [] [ { id: 1, n: 1 } ]
+      let look = transaction db ReadCommitted \tx -> length <$> select tx t (const true)
+      _ <- sequential (parallel look <|> parallel look)
+      eq 1 <$> look
+    equal text "checked" verdict
+
+  for_ [ Tuple "a lock" newDatabase, Tuple "a connection" (newDatabaseWith { connections: 1 }) ] \(Tuple what new) ->
+    test ("what waits for " <> what <> " stays in its process, and stops when that crashes") do
+      { verdict, text } <- explore options $ everyOrder do
+        db <- new
+        t <- table db "t" _.id [] [ { id: 1, n: 0 } ]
+        a <- newProcess "a"
+        b <- newProcess "b"
+        doneInB <- liftEffect (Ref.new 0)
+        let bump = transaction db ReadCommitted \tx -> void (update tx t (const true) \r -> r { n = r.n + 1 })
+        start a "one" bump
+        start b "two" (bump *> liftEffect (Ref.modify_ (_ + 1) doneInB))
+        start b "three" (bump *> liftEffect (Ref.modify_ (_ + 1) doneInB))
+        crash b
+        before <- liftEffect (Ref.read doneInB)
+        untilQuiet
+        after <- liftEffect (Ref.read doneInB)
+        saved <- liftEffect (sum <<< map _.n <$> rows t)
+        pure (before == after && saved >= 1 + after)
+      equal text "checked" verdict
+
+  for_ [ Tuple "a transaction" false, Tuple "a savepoint" true ] \(Tuple what inSavepoint) ->
+    test ("others can see the locks of " <> what <> " that is about to be rolled back") do
+      { verdict, text } <- explore options $ everyOrder do
+        db <- newDatabase
+        t <- table db "t" _.id [] [ { id: 1, n: 1 } ]
+        _ <- forkAff $ attempt $ transaction db ReadCommitted \tx -> do
+          let body = selectForUpdate tx t (const true) *> void (throwError (error "in the application"))
+          if inSavepoint then void (savepoint tx body) else body
+        free <- transaction db ReadCommitted \tx -> selectForUpdateSkipLocked tx t (const true)
+        untilQuiet
+        pure (length free == 1)
+      equal text "failed" verdict
+      holds text (contains (Pattern "false") text)
+
+  test "what a savepoint has taken back needs no order with others, as in Postgres" do
+    seen <- liftEffect (Ref.new false)
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      x <- table db "x" _.id [] [ { id: 1, n: 0 } ]
+      y <- table db "y" _.id [] [ { id: 1, n: 0 } ]
+      rolledBack <- AVar.empty
+      committed <- AVar.empty
+      Tuple one two <- sequential $ Tuple
+        <$> parallel
+          ( attempt $ transaction db Serializable \tx -> do
+              _ <- savepoint tx (update tx x (const true) _ { n = 5 } *> void (throwError (error "in the application")))
+              AVar.put unit rolledBack
+              AVar.take committed
+              void (select tx y (const true))
+          )
+        <*> parallel
+          ( do
+              AVar.take rolledBack
+              two <- attempt $ transaction db Serializable \tx -> do
+                _ <- select tx x (const true)
+                void (update tx y (const true) _ { n = 5 })
+              AVar.put unit committed
+              pure two
+          )
+      when (isRight one && isRight two) (liftEffect (Ref.write true seen))
+      pure true
+    equal text "checked" verdict
+    equal "both can commit" true =<< liftEffect (Ref.read seen)
+
+  test "what a savepoint has taken back still counts for those that had read it, as in Postgres" do
+    seen <- liftEffect (Ref.new false)
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      x <- table db "x" _.id [] [ { id: 1, n: 0 } ]
+      y <- table db "y" _.id [] [ { id: 1, n: 0 } ]
+      hasRead <- AVar.empty
+      rolledBack <- AVar.empty
+      Tuple one two <- sequential $ Tuple
+        <$> parallel
+          ( attempt $ transaction db Serializable \tx -> do
+              _ <- select tx y (const true)
+              AVar.take hasRead
+              _ <- savepoint tx (update tx x (const true) _ { n = 5 } *> void (throwError (error "in the application")))
+              AVar.put unit rolledBack
+          )
+        <*> parallel
+          ( attempt $ transaction db Serializable \tx -> do
+              _ <- select tx x (const true)
+              AVar.put unit hasRead
+              AVar.take rolledBack
+              void (update tx y (const true) _ { n = 5 })
+          )
+      when (isRight one && isRight two) (liftEffect (Ref.write true seen))
+      pure true
+    equal text "checked" verdict
+    equal "both can commit" false =<< liftEffect (Ref.read seen)
+
+  test "upsertOn can still fail with the key of another at the same time, and upsert can't" do
+    let
+      both upserts = explore options $ everyOrder do
+        db <- newDatabase
+        t <- table db "users" _.id [ uniqueNamed "email" _.email ] []
+        let one = attempt (transaction db ReadCommitted \tx -> upserts tx t { id: 1, email: "a@b", visits: 1 } \old -> old { visits = old.visits + 1 })
+        Tuple a b <- sequential (Tuple <$> parallel one <*> parallel one)
+        saved <- liftEffect (rows t)
+        for_ [ a, b ] case _ of
+          Left e | message e /= "duplicate key in users" -> throwError e
+          _ -> pure unit
+        pure (isRight a && isRight b && map _.visits saved == [ 2 ])
+    onKey <- both upsert
+    equal onKey.text "checked" onKey.verdict
+    onEmail <- both \tx t -> upsertOn tx t "email"
+    equal onEmail.text "failed" onEmail.verdict
+    holds onEmail.text (contains (Pattern "false") onEmail.text)
+
+  test "upsertOn needs something that is unique" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      t <- table db "users" _.id [ unique _.email ] []
+      attempt (transaction db ReadCommitted \tx -> upsertOn tx t "email" { id: 1, email: "a@b" } identity) <#> case _ of
+        Left e -> message e == "nothing in users is a `uniqueNamed` \"email\""
+        Right _ -> false
     equal text "checked" verdict

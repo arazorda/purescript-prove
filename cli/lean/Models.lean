@@ -85,7 +85,10 @@ opaque js.remNegZero : Int32 → Int32 → Int32
 @[inline] def Data.Int.Bits.xor (x y : Int32) := x ^^^ y
 @[inline] def Data.Int.Bits.shl (x y : Int32) := x <<< y
 @[inline] def Data.Int.Bits.shr (x y : Int32) := x >>> y
-@[inline] def Data.Int.Bits.zshr (x y : Int32) := (x.toUInt32 >>> y.toUInt32).toInt32
+-- Before version 6.0.2 of `integers`, this is outside the Int range if it shifts a negative
+-- number by nothing.
+opaque js.zshrNegative : Int32 → Int32
+@[inline] def Data.Int.Bits.zshr (x y : Int32) := if x < 0 ∧ y &&& 31 = 0 then js.zshrNegative x else (x.toUInt32 >>> y.toUInt32).toInt32
 @[inline] def Data.Int.Bits.complement (x : Int32) := ~~~x
 -- JavaScript has two zeros, and `0 / -5` is the other one.
 opaque js.zeroOf : Int32 → { x : Float // (x == 0.0) = true } := fun _ => ⟨0.0, by decide +kernel⟩

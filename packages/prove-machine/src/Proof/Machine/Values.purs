@@ -1,8 +1,8 @@
 -- | Every value of a type, or a few small ones if it has too many.
 -- |
--- | `Generic` values are depth-bounded by `Bounds.depth` (decremented when descending
--- | into constructor arguments), so recursive `Generic` types (such as lists or trees)
--- | terminate cleanly instead of overflowing the stack.
+-- | A recursive `Generic` type, such as a list or a tree, has values without end. `Bounds.depth`
+-- | says how often it may come up again inside of itself. Other types have all of their values,
+-- | however deep they are.
 module Proof.Machine.Values
   ( Bounds
   , ECons
@@ -42,14 +42,14 @@ import Record (insert)
 import Type.Proxy (Proxy(..))
 
 -- | What to use for types that have too many values. Arrays have at most `longest`
--- | elements, and `Generic` values nest at most `depth` constructor arguments deep.
+-- | elements, and a recursive type is inside of itself at most `depth` times.
 type Bounds = { ints :: Array Int, strings :: Array String, chars :: Array Char, longest :: Int, depth :: Int }
 
 small :: Bounds
 small = { ints: (-3) .. 3, strings: [ "", "a", "b" ], chars: [ 'a', 'b' ], longest: 2, depth: 2 }
 
 -- | Every value of a type, with the numbers from -3 to 3, the strings "", "a" and "b",
--- | arrays of at most two elements, and `Generic` values up to depth 2. Types of your
+-- | arrays of at most two elements, and recursive types up to depth 2. Types of your
 -- | own need a `Generic` instance.
 values :: forall a. Values a => Array a
 values = valuesFrom small
@@ -63,7 +63,8 @@ instance ValuesIn ENil a => Values a where
   valuesFrom = valuesIn ENil
 
 -- | Tracks types currently being expanded via `Generic` so recursive and mutually
--- | recursive `Generic` types tie the knot at compile time and stop at `depth < 0`.
+-- | recursive `Generic` types tie the knot at compile time and stop at `depth < 0`. Only coming
+-- | back to one of these takes from the `depth`.
 data ENil = ENil
 
 data ECons a rest = ECons (Bounds -> Array a) rest
@@ -94,7 +95,7 @@ class ValuesInMatch found env a where
   valuesInMatch :: Proxy found -> env -> Bounds -> Array a
 
 instance GetEnv env a => ValuesInMatch True env a where
-  valuesInMatch _ = getEnv
+  valuesInMatch _ env bounds = getEnv env bounds { depth = bounds.depth - 1 }
 
 instance ValuesFresh env a => ValuesInMatch False env a where
   valuesInMatch _ = valuesFresh
@@ -160,12 +161,10 @@ instance (GenericValues env a, GenericValues env b) => GenericValues env (Produc
   genericValuesFrom env bounds = Product <$> genericValuesFrom env bounds <*> genericValuesFrom env bounds
 
 instance GenericValues env a => GenericValues env (Constructor name a) where
-  genericValuesFrom env bounds
-    | bounds.depth < 0 = []
-    | otherwise = map Constructor (genericValuesFrom env bounds)
+  genericValuesFrom env bounds = map Constructor (genericValuesFrom env bounds)
 
 instance GenericValues env NoArguments where
   genericValuesFrom _ _ = [ NoArguments ]
 
 instance ValuesIn env a => GenericValues env (Argument a) where
-  genericValuesFrom env bounds = map Argument (valuesIn env bounds { depth = bounds.depth - 1 })
+  genericValuesFrom env bounds = map Argument (valuesIn env bounds)

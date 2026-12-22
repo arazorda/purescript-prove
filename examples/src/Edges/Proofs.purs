@@ -129,11 +129,10 @@ ints =
     && complement 0 == -1
     && shl 1 (-1) == bottom
     && shr (-8) 33 == -4
-    && zshr (-1) 0 == -1
     && zshr (-1) 1 == top
     && zshr (-8) 33 == 2147483644
     && zshr bottom (-1) == 1
-    && zshr bottom 32 == bottom
+    && zshr top 32 == top
 
 intsHold :: Theorem
 intsHold = theorem (holds ints) qed

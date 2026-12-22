@@ -9,7 +9,7 @@ import Data.Foldable (for_)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing)
 import Data.Set as Set
-import Data.String (Pattern(..), contains, split)
+import Data.String (Pattern(..), contains, split, toLower)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
@@ -20,7 +20,7 @@ import PursProve.Docs (Ty(..))
 import PursProve.Elaborate (closeRows, elaborate)
 import PursProve.Env (fn, foralls, mkEnv, prim, record)
 import PursProve.Infer (infer)
-import PursProve.Lean (modelsFailed, outputFiles)
+import PursProve.Lean (cacheName, modelsFailed, outputFiles)
 import PursProve.Main (openSource, parseArgs)
 import PursProve.Run (isInside, joinPath, run)
 import PursProve.Tidy (tidy)
@@ -240,6 +240,9 @@ testLean = test "Lean diagnostics and output file checks" do
   equal "extracts --olean= output files"
     [ "/tmp/ps_models.olean" ]
     (outputFiles [ "--olean=/tmp/ps_models.olean" ])
+  -- Many file systems don't tell upper from lower case.
+  let files = [ QName "M" "plusOne", QName "M" "plusone", QName "M" "plus_one", QName "M" "plus'one", QName "M.P" "lusone", QName "Mp" "lusone" ]
+  equal "each theorem has a file of its own" (Array.length files) (Array.length (Array.nub (map (toLower <<< cacheName) files)))
   equal "no output flags yields empty"
     []
     (outputFiles [])

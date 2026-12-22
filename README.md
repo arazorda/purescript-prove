@@ -291,7 +291,7 @@ paidOnce = everyOrder do
 | | |
 |---|---|
 | `request process task program` | Runs it in the process and waits for the answer. At any time it may fail because no answer comes, while the process goes on or only gets the request later |
-| `requestAtLeastOnce process task program` | Like `request`, except the network may drop or duplicate the request (0, 1, or 2 deliveries), to check idempotency |
+| `requestUnreliably process task program` | Like `request`, except the network may drop or duplicate the request (0, 1, or 2 deliveries), to check idempotency |
 | `start process task program` | Runs it in the process without waiting |
 | `crash process` | At some point, all that goes on in the process stops, without cleaning up |
 | `partition a b` | Splits the network between two processes so requests between them cannot be delivered or answered; returns an effect to heal it |
@@ -334,7 +334,7 @@ once, whoever asks at the same time and wherever the server crashes.
 | `savepoint tx run` | Runs statements under a savepoint, rolling back only that part if it fails (`Either Error a`) |
 | `select`, `selectForUpdate`, `selectForUpdateSkipLocked`, `selectForUpdateNoWait` | Row locking variants (`FOR UPDATE`, `SKIP LOCKED`, `NOWAIT`) |
 | `update`, `delete` | Say how many rows there were |
-| `insert`, `insertIfNew`, `upsert`, `upsertOn` | `ON CONFLICT DO NOTHING` and `ON CONFLICT DO UPDATE` |
+| `insert`, `insertIfNew`, `upsert`, `upsertOn` | `ON CONFLICT DO NOTHING` and `ON CONFLICT DO UPDATE`. `upsertOn tx users "email"` is for a table with `uniqueNamed "email" _.email`, and can still fail if another transaction puts in the same key at that moment |
 | `rows table` | What is committed, to look at in the end |
 
 They fail with `duplicate key in <table>`, `could not serialize access`, `deadlock
@@ -476,15 +476,16 @@ An action that isn't possible returns the state as it was.
 | `fair actions` | One of these happens at some point, if from then on one is always possible |
 | `stronglyFair actions` | The same if one is possible again and again |
 | `onlyWhile p` | Doesn't go on from states where this is false |
-| `canonical f` | Symmetry reduction: maps equivalent states to a single canonical state for deduplication |
+| `canonical f` | Symmetry reduction: maps equivalent states to a single canonical state for deduplication. Fails if a rule tells the two apart |
 
 - **`values` lists every action.** It takes the numbers from -3 to 3, the strings `""`,
-  `"a"` and `"b"`, arrays of at most two elements, and recursive `Generic` types up to
-  `depth` 2. `valuesFrom small { ints = [ 0, 100 ], depth = 1 }` takes others, and you can
+  `"a"` and `"b"`, arrays of at most two elements, and `Generic` types with all their
+  constructors, where a recursive type is in itself up to `depth` 2 times. `valuesFrom small { ints = [ 0, 100 ], depth = 1 }` takes others, and you can
   always write the list yourself. Your types need `Generic`.
 - **Visual counterexamples and graphs.** `stateGraph`, `traceDiagram`, and `counterexample`
   render bounded reachable state graphs, safety traces, and liveness lassos as Mermaid
-  diagrams.
+  diagrams. `counterexample` and `findTrace` give `Right Nothing` if nothing is wrong, and a
+  `Left` if they reached their limit of states before they could tell.
 - **Nothing has to happen unless you say so.** Users leave and servers go down. So
   `eventually` fails until `fair` says what does go on by itself.
 - **What is outside has to be in the state too**, such as requests that are under way.

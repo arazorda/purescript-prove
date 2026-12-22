@@ -104,6 +104,9 @@ onlyWhile = OnlyWhile
 -- | states such as interchangeable workers, users, or IDs during search.
 -- |
 -- | The function must preserve every checked property and transition equivalence
--- | (including which fairness groups are enabled and taken).
+-- | (including which fairness groups are enabled and taken). A check fails if a rule says
+-- | something else about a state and what stands for it, but it can't see everything: don't use
+-- | this if steps from the two lead to different ends, or if `fair` tells apart what this
+-- | doesn't.
 canonical :: forall state action. (state -> state) -> Rule state action
 canonical = Canonical

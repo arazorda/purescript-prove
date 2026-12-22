@@ -26,7 +26,7 @@ import Effect.Ref as Ref
 import Effect.Timer (clearInterval, setInterval, setTimeout)
 import Proof.Concurrent (EveryOrder(..), choose, everyOrder, untilQuiet)
 import Proof.Concurrent as Concurrent
-import Proof.Network (crash, later, newProcess, outside, partition, request, requestAtLeastOnce, start)
+import Proof.Network (crash, later, newProcess, outside, partition, request, requestUnreliably, start)
 import Test.Explorer (anyTime, explore, setImmediate)
 import Test.Random (Random, below, chance, newRandom, oneOf)
 import Test.Report (equal, holds, report, test)
@@ -190,11 +190,11 @@ main = report do
       untilQuiet
       liftEffect (Ref.read survived)
     equal "outside survives crash" "checked" result.verdict
-  test "requestAtLeastOnce catches non-idempotent handlers and allows idempotent ones" do
+  test "requestUnreliably catches non-idempotent handlers and allows idempotent ones" do
     nonIdempotent <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
       charges <- liftEffect (Ref.new 0)
       server <- newProcess "server"
-      void $ attempt $ requestAtLeastOnce server "charge" (liftEffect (Ref.modify_ (_ + 1) charges))
+      void $ attempt $ requestUnreliably server "charge" (liftEffect (Ref.modify_ (_ + 1) charges))
       untilQuiet
       liftEffect (Ref.read charges <#> (_ <= 1))
     equal "non-idempotent fails" "failed" nonIdempotent.verdict
@@ -203,13 +203,27 @@ main = report do
     idempotent <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
       count <- liftEffect (Ref.new 0)
       server <- newProcess "server"
-      void $ attempt $ requestAtLeastOnce server "ping" (liftEffect (Ref.modify_ (_ + 1) count))
+      void $ attempt $ requestUnreliably server "ping" (liftEffect (Ref.modify_ (_ + 1) count))
       untilQuiet
       n <- liftEffect (Ref.read count)
       liftEffect (Ref.modify_ (Set.insert n) seen)
       pure true
     equal "idempotent passes" "checked" idempotent.verdict
     equal "sees 0, 1, and 2 deliveries" (Set.fromFoldable [ 0, 1, 2 ]) =<< liftEffect (Ref.read seen)
+  test "a process that has crashed gets no answer" do
+    result <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
+      client <- newProcess "client"
+      server <- newProcess "server"
+      crashed <- liftEffect (Ref.new false)
+      wentOn <- liftEffect (Ref.new false)
+      start client "asking" do
+        _ <- attempt (request server "ping" (Concurrent.anyTime "work"))
+        liftEffect (whenM (Ref.read crashed) (Ref.write true wentOn))
+      crash client
+      liftEffect (Ref.write true crashed)
+      untilQuiet
+      liftEffect (not <$> Ref.read wentOn)
+    equal result.text "checked" result.verdict
   test "partition blocks requests between partitioned processes until healed" do
     cAnswered <- liftEffect (Ref.new false)
     blocked <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do

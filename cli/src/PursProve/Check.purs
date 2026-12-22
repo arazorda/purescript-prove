@@ -48,8 +48,8 @@ judge header theorems output stdout = case traverse (decodeJson <=< parseJson) (
     let
       before = length header
       locOf m = _.loc <$> index output.lines (m.pos.line - before - 1)
-      isSound i = maybe false (standardAxioms <<< _.data) (find (\m -> m.pos.line == before + length output.lines + 1 + i && m.severity == "information") messages)
-      { yes, no } = partition _.sound (mapWithIndex (\i loc -> { loc, sound: isSound i }) (accepted theorems output))
+      isSound i name = maybe false (standardAxioms name <<< _.data) (find (\m -> m.pos.line == before + length output.lines + 1 + i && m.severity == "information") messages)
+      { yes, no } = partition _.sound (mapWithIndex (\i loc -> { loc, sound: isSound i loc.name }) (accepted theorems output))
       rawErrors = filter (\m -> m.severity == "error") messages
       -- A definition that Lean refuses is unknown wherever it is used.
       errors = filter (\m -> not (contains (Pattern "Unknown") m.data && contains (Pattern "«PS-»") m.data && any (\e -> e.pos.line < m.pos.line) rawErrors)) rawErrors
@@ -66,8 +66,14 @@ judge header theorems output stdout = case traverse (decodeJson <=< parseJson) (
         }
       else Left ("Lean rejected the translation. This is a bug in purs-prove:\n" <> joinWith "\n" (map _.data stray))
 
-standardAxioms :: String -> Boolean
-standardAxioms = isJust <<< match (unsafeRegex "^'[^\\n]+' (?:does not depend on any axioms|depends on axioms: \\[(?:propext|Quot\\.sound|Classical\\.choice)(?:,\\s*(?:propext|Quot\\.sound|Classical\\.choice))*\\])$" noFlags)
+-- | Whether this says that the theorem rests on nothing else.
+standardAxioms :: QName -> String -> Boolean
+standardAxioms name text = case stripPrefix (Pattern ("'" <> plain (globalName name) <> "' ")) (plain text) of
+  Just rest -> isJust (match (unsafeRegex "^(?:does not depend on any axioms|depends on axioms: \\[(?:propext|Quot\\.sound|Classical\\.choice)(?:,\\s*(?:propext|Quot\\.sound|Classical\\.choice))*\\])$" noFlags) rest)
+  Nothing -> false
+  where
+  -- Lean only quotes the parts of a name that need it.
+  plain = replace (everywhere "[«»]") ""
 
 -- | Lean's words for the failures that come from recursion, and plain names in goals.
 explain :: String -> String

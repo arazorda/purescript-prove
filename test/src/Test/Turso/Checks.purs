@@ -3,7 +3,7 @@ module Test.Turso.Checks where
 
 import Prelude
 
-import Data.Either (Either(..))
+import Data.Either (Either(..), isRight)
 import Data.Maybe (Maybe(..), isJust)
 import Data.String (Pattern(..), contains)
 import Effect (Effect)
@@ -124,3 +124,17 @@ main = report do
       cs <- liftEffect (rows children)
       pure (res == Left (Unique "p.id") && cs == [ { id: 10, pid: 1 } ])
     equal text "checked" verdict
+
+  test "delete actions start with the last one that was declared, as in SQLite" do
+    let
+      deleted constraints = explore options $ everyOrder do
+        db <- newDatabase
+        parents <- table db [ unique "p.id" _.id ] [ { id: 1 } ]
+        _ <- table db ([ check "has_y" (isJust <<< _.y) ] <> constraints parents) [ { x: 1, y: Just 1 } ]
+        isRight <$> batch db "delete" (delete parents (const true))
+      cascade parents = onDeleteCascade _.x parents _.id
+      setNull parents = onDeleteSetNull _.y _ { y = Nothing } parents _.id
+    first <- deleted \p -> [ setNull p, cascade p ]
+    equal first.text "checked" first.verdict
+    second <- deleted \p -> [ cascade p, setNull p ]
+    equal second.text "failed" second.verdict

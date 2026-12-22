@@ -6,7 +6,6 @@ package:
     - arrays
     - datetime
     - effect
-    - either
     - integers
     - maybe
     - ordered-collections

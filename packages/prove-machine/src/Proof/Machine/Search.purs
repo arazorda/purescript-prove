@@ -4,17 +4,18 @@
 -- |
 -- | Machines with too many states are tried in part. States it hasn't gone on from are then
 -- | treated as if nothing was known about them, so what it finds is still right.
-module Proof.Machine.Search (Machine, Result, Rule(..), Settings, changes, search) where
+module Proof.Machine.Search (Machine, Result, Rule(..), Settings, canonicalize, changes, disagreement, search) where
 
 import Prelude
 
+import Control.Alt ((<|>))
 import Control.Monad.Rec.Class (Step(..), tailRecM)
 import Control.Monad.ST.Global (Global, toEffect)
-import Data.Array (all, any, catMaybes, deleteAt, drop, dropWhile, filter, find, head, index, length, mapMaybe, mapWithIndex, null, take)
+import Data.Array (all, any, catMaybes, deleteAt, drop, dropWhile, filter, find, findMap, head, index, length, mapMaybe, mapWithIndex, null, take)
 import Data.Array.ST (STArray)
 import Data.Array.ST as STArray
 import Data.Either (Either(..))
-import Data.Foldable (fold, foldl)
+import Data.Foldable (fold, foldl, for_)
 import Data.Function (applyN)
 import Data.List (List(..), reverse, toUnfoldable, (:))
 import Data.Map as Map
@@ -139,6 +140,7 @@ search machine rules { limit, samples, seed } = do
 
       begin state = do
         let canonicalState = canon state
+        for_ (disagreement true rules state) \why -> fail { why, lines: [ Note (show state) ] }
         n <- visit (const Nothing) canonicalState
         foreachE rules case _ of
           EachStep name holds _ | not (holds canonicalState) -> broken (show name <> " doesn't hold at the start:") n mempty
@@ -163,6 +165,7 @@ search machine rules { limit, samples, seed } = do
                 -- Most often it is the very same one, which is quicker to see.
                 Right after | unsafeRefEq after state || after == state -> pure unit
                 Right after -> do
+                  for_ (disagreement false rules after) \why -> broken why from (const [ Took nth, Note (show after) ])
                   to <- visit (Just <<< { from, action: nth, to: _ }) (canon after)
                   let step = { from, action: nth, to }
                   foreachE rules case _ of
@@ -216,11 +219,7 @@ search machine rules { limit, samples, seed } = do
           _ -> pure unit
     pure { begin, expandAll, walk, last }
 
-  canon = foldl (>>>) identity
-    ( rules # mapMaybe case _ of
-        Canonical f -> Just f
-        _ -> Nothing
-    )
+  canon = canonicalize rules
 
   goesOnFrom state = case _ of
     OnlyWhile holds -> holds state
@@ -261,6 +260,35 @@ search machine rules { limit, samples, seed } = do
           Ref.write (drop 1 rest) todo
           pure (head rest >>= \action -> find (takes action) steps)
     0 # tailRecM \n -> if n >= samples then pure (Done Nothing) else maybe (Loop (n + 1)) (Done <<< Just) <$> randomly
+
+canonicalize :: forall state action. Array (Rule state action) -> state -> state
+canonicalize rules = foldl (>>>) identity
+  ( rules # mapMaybe case _ of
+      Canonical f -> Just f
+      _ -> Nothing
+  )
+
+-- | Why `canonical` can't be used, as far as this state tells: a rule would be about something
+-- | else afterwards.
+disagreement :: forall state action. Eq state => Boolean -> Array (Rule state action) -> state -> Maybe String
+disagreement isStart rules state =
+  if state' == state then Nothing
+  else if canonicalize rules state' /= state' then Just "`canonical` changes a state again that it has changed already. All that are alike need the same one:"
+  else rules # findMap case _ of
+    Always name holds -> differs (show name) holds
+    EachStep name holds _ | isStart -> differs (show name) holds
+    StopsOnlyWhen name holds -> differs (show name) holds
+    CanReach name holds -> differs (show name) holds
+    Eventually name holds -> differs (show name) holds
+    LeadsTo name since holds -> differs (show name) since <|> differs (show name) holds
+    Settles name holds -> differs (show name) holds
+    OnlyWhile holds -> differs "`onlyWhile`" holds
+    _ -> Nothing
+  where
+  state' = canonicalize rules state
+  differs name holds =
+    if holds state == holds state' then Nothing
+    else Just ("`canonical` takes states for the same that " <> name <> " tells apart, such as this one:")
 
 -- | Leaves out what it can from the actions that were taken.
 shorten :: (Array Int -> Effect (Maybe Broken)) -> Broken -> Effect Broken

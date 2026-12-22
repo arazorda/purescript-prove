@@ -8,7 +8,7 @@ import Effect.Class (liftEffect)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (EveryOrder, anyTime, everyOrder, untilQuiet)
-import Proof.Network (crash, newProcess, onCrash, partition, request, requestAtLeastOnce, start)
+import Proof.Network (crash, newProcess, onCrash, partition, request, requestUnreliably, start)
 
 charge :: Ref Int -> Aff Unit
 charge charges = anyTime "charges" *> liftEffect (Ref.modify_ (_ + 1) charges)
@@ -53,7 +53,7 @@ notIdempotent :: EveryOrder
 notIdempotent = everyOrder do
   charges <- liftEffect (Ref.new 0)
   server <- newProcess "server"
-  void (attempt (requestAtLeastOnce server "paying" (charge charges)))
+  void (attempt (requestUnreliably server "paying" (charge charges)))
   untilQuiet
   liftEffect (Ref.read charges <#> (_ < 2))
 

@@ -63,6 +63,7 @@ main = report $ parSequence_
         , "'«PS-».M.t' does not depend on any axioms (extra)"
         , "'«PS-».M.t' depends on axioms: [propext, sorryAx]"
         , "'«PS-».M.t' depends on axioms: []"
+        , "'«PS-».M.other' does not depend on any axioms"
         ]
         \badMsg ->
           case runJudge [ info 4 badMsg ] of

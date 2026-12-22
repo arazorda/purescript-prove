@@ -32,6 +32,9 @@ const settle = () => process._tickCallback();
 const clash = (a, b) => a.has(EVERYTHING) || b.has(EVERYTHING) || [...a].some(([cell, writes]) => b.has(cell) && (writes || b.get(cell)));
 const EVERYTHING = "everything";
 
+// Whether the process has crashed since. What was going on in it never goes on then.
+const isGone = ({ process, epoch }) => process !== undefined && process.epoch !== epoch;
+
 class Run {
   clock = new Clock();
   pending = [];
@@ -145,6 +148,7 @@ class Run {
     const nth = (this.labels.get(event.label) ?? 0) + 1;
     this.labels.set(event.label, nth);
     const id = ++this.created;
+    if (isGone(this.context)) return id;
     this.pending.push({ id, seq: id, start: this.clock.now, nth, createdBy: this.stepIndex, ...event });
     return id;
   }
@@ -348,7 +352,11 @@ globalThis[Symbol.for("purs-prove.explorer")] = {
     return () => run.remove(id);
   },
   context: () => current.context,
+  isGone: () => isGone(current.context),
+  // Runs it as part of that. Does nothing if its process has crashed since.
   within(context, run) {
+    if (context.process) current.touch(context.process.cell, false);
+    if (isGone(context)) return;
     const before = current.context;
     current.context = context;
     try {
@@ -359,6 +367,8 @@ globalThis[Symbol.for("purs-prove.explorer")] = {
   },
   crash(process) {
     current.touch(process.cell, true);
+    // Before anything else, as what follows can wake others in the same process.
+    process.epoch++;
     for (const e of current.pending) if (e.context.process === process) current.remove(e.id);
     for (const run of process.crashed.splice(0)) run();
   },
@@ -429,8 +439,11 @@ const addRaces = (run, stack) => {
     if (step.choiceIndex === -1) continue;
     const frame = stack[step.choiceIndex];
     const nextPossible = i + 1 < n ? trace[i + 1].possibleIds : outcome === TRIED ? finalPossibleIds : null;
+    const disables = (q) => step.possibleIds.has(q) && !nextPossible?.has(q);
+    // What is asleep never happens in this run then, so that nothing later can race with it.
+    if ([...step.asleepIds].some(disables)) for (const id of step.awakeIds) frame.backtrack.add(id);
     for (const q of step.awakeIds) {
-      if (q !== step.eventId && (!nextPossible || !nextPossible.has(q))) frame.backtrack.add(q);
+      if (q !== step.eventId && disables(q)) frame.backtrack.add(q);
     }
   }
 

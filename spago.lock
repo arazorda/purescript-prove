@@ -197,9 +197,11 @@
         "core": {
           "dependencies": [
             "aff",
+            "arrays",
             "effect",
             "either",
             "exceptions",
+            "maybe",
             "prelude",
             "prove-aff",
             "refs"
@@ -217,7 +219,6 @@
             "arrays",
             "datetime",
             "effect",
-            "either",
             "integers",
             "maybe",
             "ordered-collections",

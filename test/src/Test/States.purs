@@ -6,7 +6,8 @@ module Test.States where
 import Prelude
 
 import Data.Array (all, any, concatMap, elem, filter, length, mapWithIndex, nub, null, range, replicate, sort, updateAt, (..))
-import Data.Either (Either)
+import Data.Either (Either(..), isLeft)
+import Data.Foldable (for_)
 import Data.Generic.Rep (class Generic)
 import Data.Int (pow)
 import Data.Int.Bits (xor, (.&.))
@@ -18,6 +19,7 @@ import Data.Tuple (Tuple)
 import Effect (Effect)
 import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
+import Effect.Exception.Unsafe (unsafeThrow)
 import Proof.Machine (EveryState(..), Rule, always, canReach, canonical, counterexample, eachStep, escapeMermaid, eventually, everyState, fair, findTrace, follows, leadsTo, onlyWhile, settles, small, stateGraph, stateGraphWith, stopsOnlyWhen, stronglyFair, traceDiagram, values, valuesFrom)
 import Proof.Machine.Forever (at)
 import Proof.Machine.Search (Settings, changes)
@@ -386,6 +388,17 @@ symmetryReduction random = do
     equal "workers canonical" "checked" workersCanon.verdict
     equal "workers canonical states" "20 states" workersCanon.text
 
+    -- What stands for a state has to be like it for each rule, and stand for itself.
+    let
+      twoWorkers = { start: [ { a: 0, b: 0 } ], actions: [ true, false ], step: \s isA -> if isA then s { a = min 5 (s.a + 1) } else s { b = min 5 (s.b + 1) } }
+      wrongly rule = runMachine (everyState twoWorkers [ canonical \s -> { a: min 4 s.a, b: min 4 s.b }, rule ]) settings
+    for_ [ always "below 5" (_.a >>> (_ < 5)), eventually "gets to 5" (_.a >>> (_ == 5)), onlyWhile (_.a >>> (_ < 5)) ] \rule -> do
+      hides <- wrongly rule
+      equal hides.text "failed" hides.verdict
+      holds hides.text (contains (Pattern "tells apart, such as this one:\n") hides.text)
+    drifts <- runMachine (everyState { start: [ 0 ], actions: [ unit ], step: \s _ -> min 9 (s + 3) } [ canonical \s -> max 0 (s - 1) ]) settings
+    holds drifts.text (contains (Pattern "changes a state again") drifts.text)
+
     -- Multiple `canonical` rules compose left-to-right.
     let
       multiMachine =
@@ -582,6 +595,10 @@ derive instance Generic (Wrap3 a) _
 instance Show a => Show (Wrap3 a) where
   show = genericShow
 
+data Mode = On | Off | Auto
+
+derive instance Generic Mode _
+
 data NestedAction
   = Plain
   | WithMaybeTuple (Maybe (Tuple Int String))
@@ -623,9 +640,10 @@ depthBoundedValues = test "depth-bounded Values terminates on recursive types an
   equal "Rose Unit at depth 1" [ Rose unit [], Rose unit [ Rose unit [] ] ] (valuesFrom small { longest = 1, depth = 1 })
 
   -- Mutually recursive Generic types terminate cleanly
-  equal "MutPing at depth 0" [ EndPing ] (valuesFrom small { depth = 0 })
-  equal "MutPing at depth 1" [ EndPing, ToPong EndPong ] (valuesFrom small { depth = 1 })
-  equal "MutPing at depth 2" [ EndPing, ToPong EndPong, ToPong (ToPing EndPing) ] (values :: Array MutPing)
+  let ping0 = [ EndPing, ToPong EndPong ]
+  equal "MutPing at depth 0" ping0 (valuesFrom small { depth = 0 })
+  let ping1 = ping0 <> [ ToPong (ToPing EndPing), ToPong (ToPing (ToPong EndPong)) ]
+  equal "MutPing at depth 1" ping1 (valuesFrom small { depth = 1 })
 
   -- Nested non-recursive Generic types still enumerate completely with `small`
   let nested = values :: Array NestedAction
@@ -634,6 +652,8 @@ depthBoundedValues = test "depth-bounded Values terminates on recursive types an
   equal "3-layer Generic wrapper over primitive"
     [ Wrap1 (Wrap2 (Wrap3 false)), Wrap1 (Wrap2 (Wrap3 true)) ]
     (values :: Array (Wrap1 (Wrap2 (Wrap3 Boolean))))
+  equal "layers of Generic types don't count as depth" 7
+    (length (values :: Array (Maybe (Wrap1 (Wrap2 (Wrap3 (Wrap1 (Wrap2 (Wrap3 (Either Ordering Mode))))))))))
 
 mermaidDiagrams :: Aff Unit
 mermaidDiagrams = test "Mermaid export renders escaped state graphs, safety traces, and liveness lassos" do
@@ -678,15 +698,15 @@ mermaidDiagrams = test "Mermaid export renders escaped state graphs, safety trac
 
   -- Safety counterexample trace (no cycle)
   case counterexample 10 counter [ always "under 2" (_ < 2) ] of
-    Nothing -> holds "expected safety counterexample diagram" false
-    Just diag -> do
+    Right (Just diag) -> do
       holds ("safety diagram starts with flowchart TD:\n" <> diag) (contains (Pattern "flowchart TD\n") diag)
-      holds ("safety diagram has numbered prefix edges:\n" <> diag) (contains (Pattern "s0 -->|\"1. #quot;Inc#quot;\"| s1") diag && contains (Pattern "s1 -->|\"2. #quot;Inc#quot;\"| s2") diag)
+      holds ("safety diagram has numbered prefix edges:\n" <> diag) (contains (Pattern "s0 -->|\"1: #quot;Inc#quot;\"| s1") diag && contains (Pattern "s1 -->|\"2: #quot;Inc#quot;\"| s2") diag)
       holds ("safety diagram marks failing node:\n" <> diag) (contains (Pattern "  class s2 failing") diag)
       holds ("safety diagram has no cycle arrows:\n" <> diag) (not (contains (Pattern "==>") diag))
+    _ -> holds "expected safety counterexample diagram" false
 
   -- Passing machine yields Nothing for counterexample
-  equal "passing machine has no counterexample" Nothing (counterexample 10 counter [ always "bounded" (_ <= 2) ])
+  equal "passing machine has no counterexample" (Right Nothing) (counterexample 10 counter [ always "bounded" (_ <= 2) ])
 
   -- Liveness lasso cycle (prefix + repeating cycle edges)
   let
@@ -701,8 +721,7 @@ mermaidDiagrams = test "Mermaid export renders escaped state graphs, safety trac
       }
     livenessRules = [ eventually "reaches 3" (_ == 3), fair (const true) ]
   case findTrace pingPong livenessRules 20 of
-    Nothing -> holds "expected liveness lasso trace" false
-    Just trace -> do
+    Right (Just trace) -> do
       equal "lasso starts at 0" 0 trace.start
       equal "lasso prefix length" 1 (length trace.steps)
       case trace.cycle of
@@ -710,20 +729,21 @@ mermaidDiagrams = test "Mermaid export renders escaped state graphs, safety trac
         Just loop -> do
           equal "lasso cycle length" 2 (length loop)
           let diag = traceDiagram trace
-          holds ("lasso diagram has prefix arrow:\n" <> diag) (contains (Pattern "s0 -->|\"1. #quot;Enter#quot;\"| s1") diag)
-          holds ("lasso diagram has thick cycle arrows:\n" <> diag) (contains (Pattern "s1 ==>|\"2. #quot;Ping#quot;\"| s2") diag && contains (Pattern "s2 ==>|\"3. #quot;Pong#quot;\"| s1") diag)
+          holds ("lasso diagram has prefix arrow:\n" <> diag) (contains (Pattern "s0 -->|\"1: #quot;Enter#quot;\"| s1") diag)
+          holds ("lasso diagram has thick cycle arrows:\n" <> diag) (contains (Pattern "s1 ==>|\"2: #quot;Ping#quot;\"| s2") diag && contains (Pattern "s2 ==>|\"3: #quot;Pong#quot;\"| s1") diag)
           holds ("lasso diagram styles cycle nodes:\n" <> diag) (contains (Pattern "  class s1,s2 cycle") diag)
           holds ("lasso diagram styles cycle edges:\n" <> diag) (contains (Pattern "  linkStyle 1 stroke:") diag && contains (Pattern "  linkStyle 2 stroke:") diag)
+    _ -> holds "expected liveness lasso trace" false
 
   -- Canonical self-loop lasso renders cleanly as a self-loop cycle
   let
     swapMachine = { start: [ 0 ], actions: [ "Swap" ], step: \s _ -> 1 - s }
     swapRules = [ eventually "reaches 2" (_ == 2), fair (const true), canonical (\_ -> 0) ]
   case counterexample 10 swapMachine swapRules of
-    Nothing -> holds "expected canonical self-loop lasso diagram" false
-    Just diag -> do
-      holds ("canonical self-loop cycle arrow:\n" <> diag) (contains (Pattern "s0 ==>|\"1. #quot;Swap#quot;\"| s0") diag)
+    Right (Just diag) -> do
+      holds ("canonical self-loop cycle arrow:\n" <> diag) (contains (Pattern "s0 ==>|\"1: #quot;Swap#quot;\"| s0") diag)
       holds ("canonical self-loop cycle class:\n" <> diag) (contains (Pattern "  class s0 cycle") diag)
+    _ -> holds "expected canonical self-loop lasso diagram" false
 
   -- Canonical stateGraph collapses symmetric states and keeps self-loop edge
   let swapGraph = stateGraph 10 swapMachine [ canonical (\_ -> 0) ]
@@ -732,13 +752,24 @@ mermaidDiagrams = test "Mermaid export renders escaped state graphs, safety trac
 
   -- EachStep counterexample and stopping liveness counterexample
   case counterexample 10 counter [ eachStep "no step" \a _ b -> a == b ] of
-    Nothing -> holds "expected eachStep counterexample diagram" false
-    Just diag -> do
-      holds ("eachStep diagram has failing step:\n" <> diag) (contains (Pattern "s0 -->|\"1. #quot;Inc#quot;\"| s1") diag)
+    Right (Just diag) -> do
+      holds ("eachStep diagram has failing step:\n" <> diag) (contains (Pattern "s0 -->|\"1: #quot;Inc#quot;\"| s1") diag)
       holds ("eachStep diagram marks failing state:\n" <> diag) (contains (Pattern "  class s1 failing") diag)
+    _ -> holds "expected eachStep counterexample diagram" false
 
   case counterexample 10 counter [ eventually "reaches 5" (_ == 5) ] of
-    Nothing -> holds "expected stopping liveness counterexample diagram" false
-    Just diag -> do
+    Right (Just diag) -> do
       holds ("stopping liveness diagram has no cycle arrow:\n" <> diag) (not (contains (Pattern "==>") diag))
       holds ("stopping liveness diagram marks stopping state failing:\n" <> diag) (contains (Pattern "  class s0 failing") diag)
+    _ -> holds "expected stopping liveness counterexample diagram" false
+
+  -- What `step` throws, and what is left when there are more states than it may look at
+  let throwing = counter { step = \n _ -> if n < 1 then n + 1 else unsafeThrow "too far" }
+  case findTrace throwing [] 10 of
+    Right (Just trace) -> do
+      equal "throwing reason" "fails with \"too far\" in the last step:" trace.reason
+      equal "throwing steps" 2 (length trace.steps)
+    _ -> holds "expected a trace to what throws" false
+  let throwingGraph = stateGraph 10 throwing []
+  holds ("marks what throws:\n" <> throwingGraph) (contains (Pattern "  class s1 failing") throwingGraph)
+  holds "a limit isn't the same as nothing being wrong" (isLeft (counterexample 1 counter [ always "under 2" (_ < 2) ]))

@@ -211,15 +211,18 @@ const instrumentAff = (source, ast) => {
       count: 1,
       match(node, _parent, _next, { after }) {
         if (!inFib.has(node) || !isVarDecl(node, "runTick", (v) => isLit(v, 0))) return false;
-        after(node, " var fiber$ = $.cell();");
+        after(node, " var fiber$ = $.cell(); var context$ = $.context();");
         return true;
       },
     },
     {
       count: 1,
-      match(node, _parent, _next, { bodyStart }) {
+      // Whoever wakes a fiber, it goes on in the process that it was started in.
+      match(node, parent, _next, { before, bodyStart, replace }) {
         if (!inFib.has(node) || node.type !== "FunctionDeclaration" || !isId(node.id, "run")) return false;
         if (node.params.length !== 1 || !isId(node.params[0], "localRunTick")) return false;
+        before(node, parent, "function run(localRunTick) { $.within(context$, function () { run$(localRunTick); }); } ");
+        replace(node.id, "run$");
         bodyStart(node, fibTouch);
         return true;
       },

@@ -1,7 +1,7 @@
 -- | Programs that run in several processes, for an `EveryOrder`. A process can crash, the
 -- | network can split between processes, and what is sent between two of them can get lost,
 -- | duplicated, or come late.
-module Proof.Network (Process, crash, later, newProcess, onCrash, outside, partition, request, requestAtLeastOnce, resumeHere, start) where
+module Proof.Network (Process, crash, later, newProcess, onCrash, outside, partition, request, requestUnreliably, resumeHere, start) where
 
 import Prelude
 
@@ -42,8 +42,8 @@ request process task handler = sendRequest process task 1 handler
 
 -- | Like `request`, except the network may drop the request or deliver it more than once
 -- | (0, 1, or 2 times). Useful for checking that handlers are idempotent.
-requestAtLeastOnce :: forall a. Process -> String -> Aff a -> Aff a
-requestAtLeastOnce process task handler = do
+requestUnreliably :: forall a. Process -> String -> Aff a -> Aff a
+requestUnreliably process task handler = do
   deliveries <- choose (task <> " deliveries") [ 1, 0, 2 ]
   sendRequest process task deliveries handler
 

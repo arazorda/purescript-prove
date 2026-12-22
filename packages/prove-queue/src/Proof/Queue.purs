@@ -20,20 +20,19 @@ module Proof.Queue
 
 import Prelude
 
-import Data.Array (filter, length, snoc, uncons)
-import Data.Either (Either(..))
-import Data.Int (toNumber)
+import Data.Array (length, snoc, uncons)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
-import Data.Time.Duration (Milliseconds(..))
 import Effect (Effect)
-import Effect.Aff (Aff, delay, effectCanceler, error, killFiber, launchAff_, makeAff, runAff, throwError)
+import Effect.Aff (Aff, error, throwError)
 import Effect.Class (liftEffect)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (anyTime)
-import Proof.Network (later, onCrash, outside, resumeHere)
+import Proof.Network (onCrash)
+import Proof.Network.Line (Line, newLine, waitInLine, wakeNext)
+import Proof.Queue.Expiry (expiresAfter, expiresAnyTime)
 
 -- | How a leased message's visibility timeout behaves.
 data VisibilityTimeout
@@ -83,8 +82,8 @@ newtype Queue a = Queue
   , ready :: Ref (Array (Message a))
   , inFlight :: Ref (Map Int (ActiveLease a))
   , dead :: Ref (Array a)
-  , waiters :: Ref (Array { id :: Int, go :: Effect Unit })
-  , outside :: Effect Unit -> Effect Unit
+  -- Those that `receive` when nothing is ready.
+  , line :: Line
   }
 
 -- | Creates a queue with sensible defaults (`maxAttempts: 3`, `visibilityTimeout: AnyTime`).
@@ -100,22 +99,22 @@ newQueueWith { maxAttempts, visibilityTimeout } = do
     AfterMs ms | ms < 0 -> throwError (error "visibilityTimeout must be non-negative")
     _ -> pure unit
   liftEffect $ map Queue $
-    { maxAttempts, visibilityTimeout, ids: _, tokens: _, ready: _, inFlight: _, dead: _, waiters: _, outside }
+    { maxAttempts, visibilityTimeout, ids: _, tokens: _, ready: _, inFlight: _, dead: _, line: _ }
       <$> Ref.new 0
       <*> Ref.new 0
       <*> Ref.new []
       <*> Ref.new Map.empty
       <*> Ref.new []
-      <*> Ref.new []
+      <*> newLine
 
 -- | Enqueues a new message at the back of the queue.
 enqueue :: forall a. Queue a -> a -> Aff Unit
-enqueue q@(Queue state) payload = do
+enqueue (Queue state) payload = do
   anyTime "enqueue"
   liftEffect do
     id <- Ref.modify (_ + 1) state.ids
     Ref.modify_ (_ `snoc` { id, payload, attempts: 0 }) state.ready
-    wakeNext q
+    void (wakeNext state.line)
 
 -- | Waits until a message is ready, then leases it to the calling consumer.
 -- | If the consumer's process crashes or the visibility timeout fires before `ack`, the message
@@ -127,7 +126,7 @@ receive q@(Queue state) = do
   where
   go = liftEffect (popReady state) >>= case _ of
     Just msg -> liftEffect (leaseMessage q msg)
-    Nothing -> waitForReady state *> go
+    Nothing -> waitInLine state.line (void (wakeNext state.line)) *> go
 
 -- | Leases the next ready message immediately if one is available, or returns `Nothing`.
 tryReceive :: forall a. Queue a -> Aff (Maybe (Delivery a))
@@ -182,38 +181,23 @@ popReady state = Ref.read state.ready >>= uncons >>> case _ of
   Nothing -> pure Nothing
   Just { head, tail } -> Just head <$ Ref.write tail state.ready
 
-waitForReady :: forall r. { ids :: Ref Int, waiters :: Ref (Array { id :: Int, go :: Effect Unit }) | r } -> Aff Unit
-waitForReady state = makeAff \done -> do
-  waiterId <- Ref.modify (_ + 1) state.ids
-  resume <- resumeHere
-  let remove = Ref.modify_ (filter (\w -> w.id /= waiterId)) state.waiters
-  forget <- onCrash remove
-  let go = forget *> resume (done (Right unit))
-  Ref.modify_ (_ `snoc` { id: waiterId, go }) state.waiters
-  pure (effectCanceler (forget *> remove))
-
-wakeNext :: forall a. Queue a -> Effect Unit
-wakeNext (Queue state) = do
-  waiters <- Ref.read state.waiters
-  case uncons waiters of
-    Nothing -> pure unit
-    Just { head, tail } -> do
-      Ref.write tail state.waiters
-      head.go
-
 leaseMessage :: forall a. Queue a -> Message a -> Effect (Delivery a)
 leaseMessage q@(Queue state) msg = do
   let attempt = msg.attempts + 1
   let updated = msg { attempts = attempt }
   token <- Ref.modify (_ + 1) state.tokens
   forgetCrash <- onCrash (releaseLease q msg.id token)
-  cancelTimer <- startTimeout state.outside state.visibilityTimeout (releaseLease q msg.id token)
+  let expire = releaseLease q msg.id token
+  cancelTimer <- case state.visibilityTimeout of
+    NoTimeout -> pure (pure unit)
+    AnyTime -> expiresAnyTime "lease expires" expire
+    AfterMs ms -> expiresAfter ms expire
   let cancel = forgetCrash *> cancelTimer
   Ref.modify_ (Map.insert msg.id { msg: updated, token, cancel }) state.inFlight
   pure { id: msg.id, attempt, payload: msg.payload, lease: Lease { id: msg.id, token } }
 
 releaseLease :: forall a. Queue a -> Int -> Int -> Effect Unit
-releaseLease q@(Queue state) id token = do
+releaseLease (Queue state) id token = do
   active <- Ref.read state.inFlight
   case Map.lookup id active of
     Just entry | entry.token == token -> do
@@ -223,33 +207,5 @@ releaseLease q@(Queue state) id token = do
         Ref.modify_ (_ `snoc` entry.msg.payload) state.dead
       else do
         Ref.modify_ (_ `snoc` entry.msg) state.ready
-        wakeNext q
+        void (wakeNext state.line)
     _ -> pure unit
-
-startTimeout :: (Effect Unit -> Effect Unit) -> VisibilityTimeout -> Effect Unit -> Effect (Effect Unit)
-startTimeout outside mode onExpire = case mode of
-  NoTimeout -> pure (pure unit)
-  AnyTime -> do
-    cancelRef <- Ref.new (pure unit)
-    outside do
-      cancel <- later "lease expires" onExpire
-      Ref.write cancel cancelRef
-    pure (join (Ref.read cancelRef))
-  AfterMs ms -> scheduleAfter outside ms onExpire
-
-scheduleAfter :: (Effect Unit -> Effect Unit) -> Int -> Effect Unit -> Effect (Effect Unit)
-scheduleAfter outside ms action = do
-  fiberRef <- Ref.new Nothing
-  cancelled <- Ref.new false
-  outside do
-    fiber <- runAff (\_ -> pure unit) do
-      delay (Milliseconds (toNumber ms))
-      liftEffect (unlessM (Ref.read cancelled) action)
-    Ref.write (Just fiber) fiberRef
-  pure do
-    Ref.write true cancelled
-    Ref.read fiberRef >>= case _ of
-      Nothing -> pure unit
-      Just fiber -> do
-        Ref.write Nothing fiberRef
-        outside (launchAff_ (killFiber (error "cancelled") fiber))

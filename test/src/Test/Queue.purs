@@ -11,7 +11,7 @@ import Data.Set as Set
 import Data.String (Pattern(..), contains)
 import Data.Time.Duration (Milliseconds(..))
 import Effect (Effect)
-import Effect.Aff (Aff, delay)
+import Effect.Aff (Aff, delay, error, forkAff, killFiber)
 import Effect.Aff.AVar as AVar
 import Effect.Class (liftEffect)
 import Effect.Ref as Ref
@@ -317,3 +317,49 @@ main = report do
     allOrders <- runScenario false
     withSkip <- runScenario true
     equal "outcomes with vs without sleep sets" allOrders withSkip
+
+  test "a worker that had to wait for its job can still crash with it" do
+    { verdict, text } <- explore options $ everyOrder do
+      q <- Q.newQueueWith { maxAttempts: 3, visibilityTimeout: Q.NoTimeout }
+      worker <- newProcess "worker"
+      finished <- liftEffect (Ref.new 0)
+      start worker "work" do
+        job <- Q.receive q
+        anyTime "work"
+        void (Q.ack q job)
+        liftEffect (Ref.modify_ (_ + 1) finished)
+      Q.enqueue q "job"
+      crash worker
+      before <- liftEffect (Ref.read finished)
+      untilQuiet
+      after <- liftEffect (Ref.read finished)
+      leased <- liftEffect (Q.inFlight q)
+      pure (before == after && leased == 0)
+    equal text "checked" verdict
+
+  test "a job doesn't go to another worker of the process that crashed with it" do
+    { verdict, text } <- explore options $ everyOrder do
+      q <- Q.newQueueWith { maxAttempts: 3, visibilityTimeout: Q.NoTimeout }
+      worker <- newProcess "worker"
+      other <- newProcess "other"
+      done <- liftEffect (Ref.new false)
+      let receive = Q.receive q
+      start worker "one" (receive *> anyTime "work")
+      start worker "two" (receive *> anyTime "work")
+      start other "three" (receive >>= Q.ack q >>= \ok -> liftEffect (Ref.write ok done))
+      Q.enqueue q "job"
+      crash worker
+      untilQuiet
+      liftEffect (Ref.read done)
+    equal text "checked" verdict
+
+  test "a receiver that is cancelled as it is woken lets the next one have the job" do
+    { verdict, text } <- explore options $ everyOrder do
+      q <- Q.newQueueWith { maxAttempts: 3, visibilityTimeout: Q.NoTimeout }
+      first <- forkAff (Q.receive q)
+      _ <- forkAff (Q.receive q)
+      Q.enqueue q "job"
+      killFiber (error "too late") first
+      untilQuiet
+      liftEffect (eq <$> Q.pending q <*> Q.inFlight q)
+    equal text "checked" verdict

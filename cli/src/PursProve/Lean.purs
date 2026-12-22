@@ -1,5 +1,5 @@
 -- | Has Lean check theorems: one cached file per theorem, checked in parallel.
-module PursProve.Lean (modelsFailed, outputFiles, prove) where
+module PursProve.Lean (cacheName, modelsFailed, outputFiles, prove) where
 
 import Prelude
 
@@ -62,15 +62,16 @@ prove folder modules theorems = do
   where
   homeOf { name: QName home _ } = home
 
--- | Safe, injective cache filename for a theorem (`ps_models` has no `-`).
+-- | A file name of its own for each theorem, also where files that only differ in case are
+-- | the same, as on a Mac. `ps_models` has no `-`.
 cacheName :: QName -> String
-cacheName (QName home short) = home <> "-" <> foldMap char (toCharArray short)
+cacheName (QName home short) = escaped home <> "-" <> escaped short
   where
-  char c =
-    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' then
-      CodeUnits.singleton c
-    else
-      "_" <> show (fromEnum c) <> "_"
+  escaped = foldMap char <<< toCharArray
+  char c
+    | (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' = CodeUnits.singleton c
+    | c >= 'A' && c <= 'Z' = "_" <> CodeUnits.singleton c
+    | otherwise = "_" <> show (fromEnum c) <> "_"
 
 -- | Non-error Lean JSON diagnostics (warnings or info) don't fail `ps_models`.
 modelsFailed :: { status :: Int, stdout :: String } -> Boolean

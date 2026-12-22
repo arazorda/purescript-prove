@@ -20,6 +20,7 @@ module Proof.Database
   , table
   , transaction
   , unique
+  , uniqueNamed
   , update
   , upsert
   , upsertOn
@@ -28,14 +29,14 @@ module Proof.Database
 import Prelude
 
 import Control.Alt ((<|>))
-import Data.Array (drop, elem, filter, find, fromFoldable, last, length, mapMaybe, nub, null, snoc, sortWith, take, uncons, (:))
+import Data.Array (catMaybes, drop, elem, filter, find, fromFoldable, head, last, length, mapMaybe, nub, null, snoc, sortWith, uncons, (:))
 import Data.Either (Either(..))
 import Data.Foldable (any, for_, or, sequence_)
 import Data.FunctorWithIndex (mapWithIndex)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
-import Data.Traversable (traverse)
+import Data.Traversable (mapAccumL, traverse)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff, attempt, effectCanceler, generalBracket, makeAff, throwError)
@@ -45,16 +46,13 @@ import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (anyTime, choose)
 import Proof.Network (onCrash, resumeHere)
+import Proof.Network.Line (Line, newLine, waitInLine, wakeNext)
 
 data Isolation = ReadCommitted | RepeatableRead | Serializable
 
 derive instance Eq Isolation
 
-type Pool =
-  { limit :: Int
-  , active :: Ref Int
-  , waiters :: Ref (Array { id :: Int, go :: Effect Unit })
-  }
+type Pool = { limit :: Int, active :: Ref Int, line :: Line }
 
 -- | Transactions have a number, and so does each commit, counting up.
 newtype Database = Database
@@ -87,17 +85,20 @@ newtype Table key row = Table
   { name :: String
   , key :: row -> key
   -- The key and what else has to be unique, in the order they are looked at.
-  , uniques :: Array { nth :: Int, same :: row -> row -> Boolean }
+  , uniques :: Array (NthUnique row)
   , versions :: Ref (Array { commit :: Int, rows :: Map key row })
   -- When each row was last written or deleted, and inserted.
   , written :: Ref (Map key { last :: Int, new :: Int })
   -- As long as a new row waits, it is only known to those of the uniques that it has passed.
   , held :: Ref (Map key { by :: Int, change :: Change row, passed :: Int })
   -- For serializable transactions. A `scan` reads what the transaction sees, and Postgres may
-  -- take it for more rows. The others are about the row that a transaction writes.
-  , reads :: Ref (Array { by :: Int, scan :: Boolean, wanted :: row -> Boolean })
-  , writes :: Ref (Array { by :: Int, row :: row })
+  -- take it for more rows. The others are about the row that a transaction writes. If a
+  -- savepoint took a write back, it only counts for those that had read the row by then.
+  , reads :: Ref (Array { by :: Int, undone :: Boolean, scan :: Boolean, wanted :: row -> Boolean })
+  , writes :: Ref (Array { by :: Int, undone :: Maybe { readBy :: Array Int }, row :: row })
   }
+
+type NthUnique row = { nth :: Int, name :: Maybe String, same :: row -> row -> Boolean }
 
 data Change row = Locked | Insert row | Update row | Removed
 
@@ -114,11 +115,15 @@ newtype Transaction = Transaction
   , savepoints :: Ref Int
   }
 
-newtype Unique row = Unique (row -> row -> Boolean)
+newtype Unique row = Unique { name :: Maybe String, same :: row -> row -> Boolean }
 
 -- | No two rows may have the same of this.
 unique :: forall row a. Eq a => (row -> a) -> Unique row
-unique f = Unique \a b -> f a == f b
+unique f = Unique { name: Nothing, same: \a b -> f a == f b }
+
+-- | The same with a name, for `upsertOn`.
+uniqueNamed :: forall row a. Eq a => String -> (row -> a) -> Unique row
+uniqueNamed name f = Unique { name: Just name, same: \a b -> f a == f b }
 
 newDatabase :: Aff Database
 newDatabase = makeDatabase Nothing
@@ -128,7 +133,7 @@ newDatabase = makeDatabase Nothing
 newDatabaseWith :: { connections :: Int } -> Aff Database
 newDatabaseWith { connections } = do
   when (connections <= 0) (throwError (error "connection pool size must be positive"))
-  pool <- liftEffect $ { limit: connections, active: _, waiters: _ } <$> Ref.new 0 <*> Ref.new []
+  pool <- liftEffect $ { limit: connections, active: _, line: _ } <$> Ref.new 0 <*> newLine
   makeDatabase (Just pool)
 
 makeDatabase :: Maybe Pool -> Aff Database
@@ -143,7 +148,7 @@ makeDatabase pool = liftEffect $ map Database $ { ids: _, commits: _, tables: _,
 -- | the start.
 table :: forall key row. Ord key => Database -> String -> (row -> key) -> Array (Unique row) -> Array row -> Aff (Table key row)
 table (Database db) name key uniques start = liftEffect do
-  let ordered = mapWithIndex (\nth (Unique same) -> { nth, same }) (unique key : uniques)
+  let ordered = mapWithIndex (\nth (Unique { name: called, same }) -> { nth, name: called, same }) (unique key : uniques)
   t <- { name, key, uniques: ordered, versions: _, written: _, held: _, reads: _, writes: _ }
     <$> Ref.new [ { commit: 0, rows: Map.fromFoldable (map (\row -> Tuple (key row) row) start) } ]
     <*> Ref.new Map.empty
@@ -171,7 +176,17 @@ table (Database db) name key uniques start = liftEffect do
     when (any (\h -> h.by == id) held) (Ref.write (Map.filter (\h -> h.by /= id) held) t.held)
   snapshot t id = do
     saved <- Map.filter (\h -> h.by == id) <$> Ref.read t.held
+    readsBefore <- ownIn id t.reads
+    writesBefore <- ownIn id t.writes
     pure do
+      -- What it has read stays read.
+      Ref.modify_ (changeOwn id readsBefore \read -> Just read { undone = not read.scan }) t.reads
+      reads <- Ref.read t.reads
+      let
+        takeBack write
+          | isJust write.undone = write
+          | otherwise = write { undone = Just { readBy: map _.by (filter (\r -> r.wanted write.row) reads) } }
+      Ref.modify_ (changeOwn id writesBefore (Just <<< takeBack)) t.writes
       current <- Ref.read t.held
       Ref.write (Map.union saved (Map.filter (\h -> h.by /= id) current)) t.held
   conflicts t = do
@@ -180,7 +195,19 @@ table (Database db) name key uniques start = liftEffect do
     pure do
       read <- reads
       write <- filter (\w -> w.by /= read.by && (read.scan || read.wanted w.row)) writes
-      pure { reader: read.by, writer: write.by, scan: read.scan, exact: read.wanted write.row }
+      pure { reader: read.by, writer: write.by, scan: read.scan, exact: not read.undone && read.wanted write.row && maybe true (\u -> elem read.by u.readBy) write.undone }
+
+-- | How many of these are of this transaction.
+ownIn :: forall r. Int -> Ref (Array { by :: Int | r }) -> Effect Int
+ownIn id ref = length <<< filter (\entry -> entry.by == id) <$> Ref.read ref
+
+-- | Changes or removes those of this transaction that came after its first ones.
+changeOwn :: forall r. Int -> Int -> ({ by :: Int | r } -> Maybe { by :: Int | r }) -> Array { by :: Int | r } -> Array { by :: Int | r }
+changeOwn id first f = catMaybes <<< _.value <<< mapAccumL one 0
+  where
+  one seen entry
+    | entry.by /= id = { accum: seen, value: Just entry }
+    | otherwise = { accum: seen + 1, value: if seen < first then Just entry else f entry }
 
 changed :: forall row r. { change :: Change row | r } -> Boolean
 changed { change } = case change of
@@ -204,68 +231,46 @@ at t n = maybe Map.empty _.rows <<< last <<< filter (\v -> v.commit <= n) <$> Re
 -- | statement fails, all others in the transaction do. If you catch that and go on to the
 -- | end, nothing is saved, and nothing says so.
 transaction :: forall a. Database -> Isolation -> (Transaction -> Aff a) -> Aff a
-transaction db@(Database d) isolation body = case d.pool of
-  Nothing -> runWith (pure unit)
-  Just pool -> do
-    anyTime "acquire connection"
-    release <- acquireSlot d.ids pool
-    generalBracket (pure release) { killed: const liftEffect, failed: const liftEffect, completed: const liftEffect } runWith
+transaction db@(Database d) isolation body = do
+  for_ d.pool takeConnection
+  generalBracket (liftEffect begin) { killed: const undo, failed: const undo, completed: const over } \{ tx } -> body tx <* commit tx
   where
-  runWith release = generalBracket (liftEffect (begin release)) { killed: const over, failed: const over, completed: const over } \{ tx } ->
-    body tx <* commit tx
-  begin release = do
+  begin = do
     tx <- map Transaction $ { db, id: _, isolation, sees: _, doing: _, failed: _, savepoints: _ }
       <$> Ref.modify (_ + 1) d.ids
       <*> Ref.new Nothing
       <*> Ref.new ""
       <*> Ref.new false
       <*> Ref.new 0
-    forget <- onCrash (end tx *> release)
+    forget <- onCrash (leave tx)
     pure { tx, forget }
-  over { tx, forget } = liftEffect (forget *> end tx)
+  leave tx = end tx *> for_ d.pool giveConnection
+  over { tx, forget } = liftEffect (forget *> leave tx)
+  -- Until the database hears of it, it keeps its locks. If it is what failed, it knows.
+  undo open@{ tx: Transaction { sees, failed } } = do
+    waits <- liftEffect ((\n isOver -> isJust n && not isOver) <$> Ref.read sees <*> Ref.read failed)
+    when waits (anyTime "rollback")
+    over open
 
-acquireSlot :: Ref Int -> Pool -> Aff (Effect Unit)
-acquireSlot ids pool = makeAff \done -> do
-  active <- Ref.read pool.active
-  if active < pool.limit then do
-    Ref.write (active + 1) pool.active
-    release <- makeRelease pool
-    done (Right release)
-    pure mempty
-  else do
-    waiterId <- Ref.modify (_ + 1) ids
-    resume <- resumeHere
-    let remove = Ref.modify_ (filter (\w -> w.id /= waiterId)) pool.waiters
-    forget <- onCrash remove
-    let
-      go = do
-        forget
-        release <- makeRelease pool
-        resume (done (Right release))
-    Ref.modify_ (_ `snoc` { id: waiterId, go }) pool.waiters
-    pure (effectCanceler (forget *> remove))
+takeConnection :: Pool -> Aff Unit
+takeConnection pool = do
+  anyTime "acquire connection"
+  isFree <- liftEffect do
+    active <- Ref.read pool.active
+    let isFree = active < pool.limit
+    when isFree (Ref.write (active + 1) pool.active)
+    pure isFree
+  unless isFree (waitInLine pool.line (giveConnection pool))
 
-makeRelease :: Pool -> Effect (Effect Unit)
-makeRelease pool = do
-  released <- Ref.new false
-  pure do
-    already <- Ref.read released
-    unless already do
-      Ref.write true released
-      waiters <- Ref.read pool.waiters
-      case uncons waiters of
-        Just { head, tail } -> do
-          Ref.write tail pool.waiters
-          head.go
-        Nothing ->
-          Ref.modify_ (_ - 1) pool.active
+giveConnection :: Pool -> Effect Unit
+giveConnection pool = unlessM (wakeNext pool.line) (Ref.modify_ (_ - 1) pool.active)
 
 commit :: Transaction -> Aff Unit
 commit tx@(Transaction { db: Database db, id, failed }) = do
   anyTime "commit"
   undone <- liftEffect (Ref.read failed)
   unless undone do
-    whenM (refused tx) (throwError notSerializable)
+    whenM (refused tx) (liftEffect (Ref.write true failed) *> throwError notSerializable)
     liftEffect do
       n <- (_ + 1) <$> Ref.read db.commits
       tables <- Ref.read db.tables
@@ -304,9 +309,7 @@ savepoint tx@(Transaction { db: Database db, id, failed, savepoints }) body = do
   whenM (liftEffect (Ref.read failed)) (throwError (error "the transaction has failed already"))
   generalBracket (liftEffect acquire) { killed: const abort, failed: const leave, completed: const leave } \restore ->
     attempt body >>= case _ of
-      Left e -> do
-        liftEffect (restore *> wakeWaiters tx *> Ref.write false failed)
-        pure (Left e)
+      Left e -> Left e <$ takeBack restore
       Right a -> do
         broken <- liftEffect (Ref.read failed)
         if broken then do
@@ -325,7 +328,11 @@ savepoint tx@(Transaction { db: Database db, id, failed, savepoints }) body = do
       current <- Ref.read db.tables
       for_ (drop count current) \t -> t.release id
   leave _ = liftEffect (Ref.modify_ (_ - 1) savepoints)
-  abort restore = liftEffect (restore *> wakeWaiters tx *> Ref.write false failed *> Ref.modify_ (_ - 1) savepoints)
+  abort restore = takeBack restore *> leave restore
+  -- As for a transaction, unless a statement has failed.
+  takeBack restore = do
+    unlessM (liftEffect (Ref.read failed)) (anyTime "rollback to savepoint")
+    liftEffect (restore *> wakeWaiters tx *> Ref.write false failed)
 
 -- | Some order one after another has to explain what all of them saw. Postgres makes sure of
 -- | that by failing some, and not only those that have to: if one of them missed what another
@@ -377,12 +384,10 @@ statement tx@(Transaction { db: Database db, id, isolation, sees, doing, failed,
       when (before == Nothing && isolation == Serializable) (Ref.modify_ (Map.insert id { sees: n, commit: Nothing }) db.serial)
       pure n
   liftEffect (Ref.write what doing)
-  readsBefore <- liftEffect (length <$> Ref.read t.reads)
-  writesBefore <- liftEffect (length <$> Ref.read t.writes)
+  readsBefore <- liftEffect (ownIn id t.reads)
+  writesBefore <- liftEffect (ownIn id t.writes)
   depth <- liftEffect (Ref.read savepoints)
   let
-    undoOwn :: forall r. Int -> Array { by :: Int | r } -> Array { by :: Int | r }
-    undoOwn before arr = take before arr <> filter (\entry -> entry.by /= id) (drop before arr)
     failWith e = do
       instead <- refused tx
       liftEffect do
@@ -396,8 +401,8 @@ statement tx@(Transaction { db: Database db, id, isolation, sees, doing, failed,
         if conflict then do
           liftEffect do
             Ref.write true failed
-            Ref.modify_ (undoOwn readsBefore) t.reads
-            Ref.modify_ (undoOwn writesBefore) t.writes
+            Ref.modify_ (changeOwn id readsBefore (const Nothing)) t.reads
+            Ref.modify_ (changeOwn id writesBefore (const Nothing)) t.writes
           throwError notSerializable
         else pure a
       else pure a
@@ -415,13 +420,13 @@ visible (Transaction { id }) (Table t) sees = do
 
 reading :: forall key row. Transaction -> Table key row -> Boolean -> (row -> Boolean) -> Effect Unit
 reading (Transaction { id, isolation }) (Table t) scan wanted =
-  when (isolation == Serializable) (Ref.modify_ (_ `snoc` { by: id, scan, wanted }) t.reads)
+  when (isolation == Serializable) (Ref.modify_ (_ `snoc` { by: id, undone: false, scan, wanted }) t.reads)
 
 -- What it changes, or tries to: the row before and after.
 wrote :: forall key row. Ord key => Transaction -> Table key row -> row -> Effect Unit
 wrote tx@(Transaction { db: Database db, id, isolation }) t@(Table { key, versions, writes }) row = when (isolation == Serializable) do
   before <- Map.lookup (key row) <$> (at { versions } =<< Ref.read db.commits)
-  Ref.modify_ (_ <> map { by: id, row: _ } (row : fromFoldable before)) writes
+  Ref.modify_ (_ <> map { by: id, undone: Nothing, row: _ } (row : fromFoldable before)) writes
   reading tx t false (\other -> key other == key row)
 
 -- | The rows for which this is true.
@@ -486,98 +491,79 @@ insertIfNew tx t@(Table { key, uniques }) row = statement tx "insert if new into
 -- | Inserts a row, or if one with the same primary key already exists, locks and updates it.
 -- | This is `INSERT ... ON CONFLICT (<key>) DO UPDATE`.
 upsert :: forall key row. Ord key => Transaction -> Table key row -> row -> (row -> row) -> Aff row
-upsert tx t@(Table { key }) row change = upsertWith tx t (Just 0) (\a b -> key a == key b) row change
+upsert tx t@(Table { name, uniques }) row change = statement tx "upsert into" t \sees -> case head uniques of
+  Just key -> upsertWith tx t key row change sees
+  Nothing -> throwError (error (name <> " has no key"))
 
--- | Inserts a row, or if one conflicts on the given unique target, locks and updates it.
--- | This is `INSERT ... ON CONFLICT (<unique>) DO UPDATE`.
-upsertOn :: forall key row. Ord key => Transaction -> Table key row -> Unique row -> row -> (row -> row) -> Aff row
-upsertOn tx t (Unique same) row change = upsertWith tx t Nothing same row change
+-- | The same for something else that is unique, by the name it has from `uniqueNamed`. This is
+-- | `INSERT ... ON CONFLICT (<unique>) DO UPDATE`.
+-- |
+-- | It only takes care of that one. As in Postgres, it fails with a duplicate key if another
+-- | transaction inserts a row with the same key at the same time, also if that row has the same
+-- | of both.
+upsertOn :: forall key row. Ord key => Transaction -> Table key row -> String -> row -> (row -> row) -> Aff row
+upsertOn tx t@(Table { name, uniques }) target row change = statement tx "upsert into" t \sees -> case find (\u -> u.name == Just target) uniques of
+  Just arbiter -> upsertWith tx t arbiter row change sees
+  Nothing -> throwError (error ("nothing in " <> name <> " is a `uniqueNamed` " <> show target))
 
-upsertWith
-  :: forall key row
-   . Ord key
-  => Transaction
-  -> Table key row
-  -> Maybe Int
-  -> (row -> row -> Boolean)
-  -> row
-  -> (row -> row)
-  -> Aff row
-upsertWith tx@(Transaction { db: Database db, id, isolation }) t@(Table { name, key, uniques, held, versions }) arbiterNth arbiterSame row change =
-  statement tx "upsert into" t go
+upsertWith :: forall key row. Ord key => Transaction -> Table key row -> NthUnique row -> row -> (row -> row) -> Int -> Aff row
+upsertWith tx@(Transaction { db: Database db, id, isolation }) t@(Table { name, key, uniques, held, versions }) arbiter row change sees = go
   where
-  arbiter = { nth: fromMaybe 1 arbiterNth, same: arbiterSame }
+  go = inTheWay tx t Nothing [ arbiter ] row >>= case _ of
+    Just existing -> updateExisting existing
+    -- The key is the first one that Postgres looks at anyway.
+    Nothing | arbiter.nth == 0 -> row <$ place tx t 1 row (Insert row)
+    Nothing -> do
+      -- It has seen that nothing is in the way, but others can still insert something.
+      anyTime ("upsert goes on with " <> name)
+      before <- liftEffect (Map.lookup (key row) <$> Ref.read held)
+      insertNew before uniques
 
-  go sees =
-    inTheWay tx t Nothing [ arbiter ] row >>= case _ of
-      Just existing -> updateExisting existing
-      Nothing -> case arbiterNth of
-        Just 0 -> do
-          place tx t 1 row (Insert row)
-          pure row
-        _ -> do
-          prevHeld <- liftEffect (Map.lookup (key row) <$> Ref.read held)
-          speculativePlace prevHeld uniques
-    where
-    restorePrev prevHeld = liftEffect (Ref.modify_ (maybe (Map.delete (key row)) (Map.insert (key row)) prevHeld) held)
+  insertNew before = uncons >>> case _ of
+    Nothing -> row <$ liftEffect (wrote tx t row)
+    Just { head: one, tail } -> do
+      let
+        isArbiter = one.nth == arbiter.nth
+        takeBack = liftEffect (Ref.modify_ (maybe (Map.delete (key row)) (Map.insert (key row)) before) held)
+      liftEffect (look tx t (exceptFor t one row) one row) >>= case _ of
+        Free -> hold tx t (one.nth + 1) (key row) (Insert row) *> insertNew before tail
+        Undecided by
+          | isArbiter -> takeBack *> waitFor tx by *> go
+          | otherwise -> waitFor tx by *> insertNew before ([ one ] <> tail)
+        Taken _
+          | isArbiter -> takeBack *> go
+          | otherwise -> throwError (error ("duplicate key in " <> name))
 
-    speculativePlace prevHeld remaining = case uncons remaining of
-      Nothing -> do
-        liftEffect (wrote tx t row)
-        pure row
-      Just { head: one, tail } -> do
-        now <- liftEffect (at { versions } =<< Ref.read db.commits)
-        changes <- liftEffect (Map.filter changed <$> Ref.read held)
-        { mine, others } <- liftEffect (visible tx t =<< Ref.read db.commits)
-        let
-          clashes = maybe false (one.same row)
-          except = if one.nth == 0 then Nothing else Just (key row)
-          undecided (Tuple k h) = h.by /= id && (clashes (Map.lookup k now) || h.passed > one.nth && clashes (contents h.change))
-          existing isMine = find (\other -> one.same row other && Just (key other) /= except) >>> map \other -> { key: key other, mine: isMine, row: other }
-        case find undecided (Map.toUnfoldable changes :: Array _) of
-          Just (Tuple _ h) -> do
-            when (one.nth > 0) (restorePrev prevHeld)
-            waitFor tx h.by
-            go sees
-          Nothing -> case existing true mine <|> existing false others of
-            Just hit -> do
-              when (one.nth > 0) (restorePrev prevHeld)
-              if arbiterSame row hit.row then updateExisting hit
-              else throwError (error ("duplicate key in " <> name))
-            Nothing -> do
-              hold tx t (one.nth + 1) (key row) (Insert row)
-              speculativePlace prevHeld tail
+  updateExisting existing =
+    if existing.mine then do
+      let new = change existing.row
+      when (key new /= key existing.row) (throwError (error "an upsert can't change the key here"))
+      before <- liftEffect (Map.lookup existing.key <$> Ref.read held)
+      place tx t 1 new case before of
+        Just { change: Insert _ } -> Insert new
+        _ -> Update new
+      pure new
+    else lockExisting existing.key
 
-    updateExisting existing =
-      if existing.mine then do
-        let new = change existing.row
-        when (key new /= key existing.row) (throwError (error "an upsert can't change the key here"))
-        before <- liftEffect (Map.lookup existing.key <$> Ref.read held)
-        place tx t 1 new case before of
-          Just { change: Insert _ } -> Insert new
-          _ -> Update new
+  lockExisting k = do
+    when (isolation /= ReadCommitted) (unchangedSince tx t sees k)
+    liftEffect (Map.lookup k <$> Ref.read held) >>= case _ of
+      Just h | h.by /= id -> waitFor tx h.by *> lockExisting k
+      Just _ -> applyUpdate k false
+      Nothing -> hold tx t 0 k Locked *> applyUpdate k true
+
+  applyUpdate k lockedHere = do
+    unchangedSince tx t sees k
+    now <- liftEffect (at { versions } =<< Ref.read db.commits)
+    case Map.lookup k now of
+      Just current | arbiter.same row current -> do
+        let new = change current
+        when (key new /= key current) (throwError (error "an upsert can't change the key here"))
+        place tx t 1 new (Update new)
         pure new
-      else lockExisting existing.key
-
-    lockExisting k = do
-      when (isolation /= ReadCommitted) (unchangedSince tx t sees k)
-      liftEffect (Map.lookup k <$> Ref.read held) >>= case _ of
-        Just h | h.by /= id -> waitFor tx h.by *> lockExisting k
-        Just _ -> applyUpdate k false
-        Nothing -> hold tx t 0 k Locked *> applyUpdate k true
-
-    applyUpdate k lockedHere = do
-      unchangedSince tx t sees k
-      now <- liftEffect (at { versions } =<< Ref.read db.commits)
-      case Map.lookup k now of
-        Just current | arbiterSame row current -> do
-          let new = change current
-          when (key new /= key current) (throwError (error "an upsert can't change the key here"))
-          place tx t 1 new (Update new)
-          pure new
-        _ -> do
-          when lockedHere (liftEffect (Ref.modify_ (Map.delete k) held))
-          go sees
+      _ -> do
+        when lockedHere (liftEffect (Ref.modify_ (Map.delete k) held))
+        go
 
 -- Puts a row there, where it has passed so many of the uniques already.
 place :: forall key row. Ord key => Transaction -> Table key row -> Int -> row -> Change row -> Aff Unit
@@ -585,29 +571,43 @@ place tx t@(Table { name, key, uniques }) passed row change = do
   liftEffect (wrote tx t row)
   when (passed > 0) (hold tx t passed (key row) change)
   for_ (drop passed uniques) \one -> do
-    existing <- inTheWay tx t (if one.nth == 0 then Nothing else Just (key row)) [ one ] row
+    existing <- inTheWay tx t (exceptFor t one row) [ one ] row
     when (isJust existing) (throwError (error ("duplicate key in " <> name)))
     hold tx t (one.nth + 1) (key row) change
 
+-- What this one replaces can't be in its way, except for the key itself.
+exceptFor :: forall key row. Table key row -> NthUnique row -> row -> Maybe key
+exceptFor (Table { key }) one row = if one.nth == 0 then Nothing else Just (key row)
+
 -- A row that is in the way of this one, other than the one with the first key. If
 -- that depends on a transaction that isn't over, it waits for it.
-inTheWay :: forall key row. Ord key => Transaction -> Table key row -> Maybe key -> Array { nth :: Int, same :: row -> row -> Boolean } -> row -> Aff (Maybe { key :: key, mine :: Boolean, row :: row })
-inTheWay tx@(Transaction { db: Database db, id }) t@(Table { key, held, versions }) except uniques row = go uniques
+inTheWay :: forall key row. Ord key => Transaction -> Table key row -> Maybe key -> Array (NthUnique row) -> row -> Aff (Maybe (Existing key row))
+inTheWay tx t except uniques row = go uniques
   where
   go = uncons >>> case _ of
     Nothing -> pure Nothing
-    Just { head, tail } -> check head tail
-  check { nth, same } tail = do
-    now <- liftEffect (at { versions } =<< Ref.read db.commits)
-    changes <- liftEffect (Map.filter changed <$> Ref.read held)
-    { mine, others } <- liftEffect (visible tx t =<< Ref.read db.commits)
-    let
-      clashes = maybe false (same row)
-      undecided (Tuple k h) = h.by /= id && (clashes (Map.lookup k now) || h.passed > nth && clashes (contents h.change))
-      existing isMine = find (\other -> same row other && Just (key other) /= except) >>> map \other -> { key: key other, mine: isMine, row: other }
-    case find undecided (Map.toUnfoldable changes :: Array _) of
-      Just (Tuple _ h) -> waitFor tx h.by *> go uniques
-      Nothing -> maybe (go tail) (pure <<< Just) (existing true mine <|> existing false others)
+    Just { head, tail } -> liftEffect (look tx t except head row) >>= case _ of
+      Undecided by -> waitFor tx by *> go uniques
+      Taken existing -> pure (Just existing)
+      Free -> go tail
+
+type Existing key row = { key :: key, mine :: Boolean, row :: row }
+
+data Look key row = Free | Taken (Existing key row) | Undecided Int
+
+look :: forall key row. Ord key => Transaction -> Table key row -> Maybe key -> NthUnique row -> row -> Effect (Look key row)
+look tx@(Transaction { db: Database db, id }) t@(Table { key, held, versions }) except { nth, same } row = do
+  commits <- Ref.read db.commits
+  now <- at { versions } commits
+  changes <- Map.filter changed <$> Ref.read held
+  { mine, others } <- visible tx t commits
+  let
+    clashes = maybe false (same row)
+    isUndecided (Tuple k h) = h.by /= id && (clashes (Map.lookup k now) || h.passed > nth && clashes (contents h.change))
+    existing isMine = find (\other -> same row other && Just (key other) /= except) >>> map \other -> Taken { key: key other, mine: isMine, row: other }
+  pure case find isUndecided (Map.toUnfoldable changes :: Array _) of
+    Just (Tuple _ h) -> Undecided h.by
+    Nothing -> fromMaybe Free (existing true mine <|> existing false others)
 
 hold :: forall key row. Ord key => Transaction -> Table key row -> Int -> key -> Change row -> Aff Unit
 hold (Transaction { id }) (Table { held }) passed key change = liftEffect (Ref.modify_ (Map.insert key { by: id, change, passed }) held)

@@ -99,7 +99,7 @@ main = report $ test "leaving out orders that make no difference changes no outc
   random <- liftEffect (newRandom =<< setting "SEED" 1)
   runs <- liftEffect (setting "RUNS" 400)
   others <- liftEffect (sequence (replicate runs (newProgram random)))
-  results <- for ([ timers, crashing ] <> others) \program -> do
+  results <- for ([ timers, crashing, cancelling ] <> others) \program -> do
     every <- outcomes program false
     -- Otherwise there are too many to compare.
     if isJust (stripPrefix (Pattern "not finished") every.text) then pure { all: 0, some: 0 }
@@ -124,6 +124,11 @@ timers = { fibers: [ [ Step, Change 1, Delay 0, Change 0 ], [ Step, Delay 0, See
 -- | A crash can still kill a step in the process even if the step ran first in another order.
 crashing :: Program
 crashing = { fibers: [ [ Ask [ Step, Set 0 ] ], [ Crash ] ], waits: true }
+
+-- | What cancels the first `Set` only clashes with the last one. If it comes before the `See`,
+-- | that `Set` never happens, so nothing shows that the `See` could have come before it.
+cancelling :: Program
+cancelling = { fibers: [ [ Either [ Step, Set 0 ] [ Step, See 1 ] ], [ Step, Step, See 0 ], [ Step, Set 1 ] ], waits: true }
 
 newProgram :: Random -> Effect Program
 newProgram random = do

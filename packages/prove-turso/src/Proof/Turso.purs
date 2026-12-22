@@ -45,7 +45,7 @@ module Proof.Turso
 
 import Prelude
 
-import Data.Array (all, any, deleteAt, filter, find, findIndex, foldM, head, index, length, mapMaybe, mapWithIndex, nub, null, partition, reverse, snoc, updateAt)
+import Data.Array (all, any, deleteAt, filter, find, findIndex, foldM, head, index, length, mapMaybe, mapWithIndex, nub, null, partition, reverse, snoc, updateAt, (:))
 import Data.Either (Either(..), either)
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
@@ -59,10 +59,7 @@ import Effect.Ref as Ref
 import Proof.Network (later, onCrash, outside, resumeHere)
 
 newtype Database = Database
-  { losesAnswers :: Boolean
-  -- Runs something outside of any process, so that it goes on when one crashes.
-  , outside :: Effect Unit -> Effect Unit
-  }
+  { losesAnswers :: Boolean }
 
 type DeleteHandler row = Array row -> Ref (Effect Unit) -> Ref (Array (Effect Boolean)) -> Effect (Either Violation Unit)
 
@@ -75,6 +72,7 @@ newtype Table row = Table
   -- Whether each foreign key is fine that points from here or to here.
   , references :: Ref (Array (Effect Boolean))
   -- Foreign-key delete actions (`ON DELETE CASCADE` / `ON DELETE SET NULL`) pointing to this table.
+  -- SQLite starts with the one that was declared last.
   , onDeletes :: Ref (Array (DeleteHandler row))
   }
 
@@ -164,7 +162,7 @@ referencesOnDelete action f (Table other) key = Refers
               cHandlers <- Ref.read child.onDeletes
               runDeleteHandlers cHandlers cDeleted undo extraChecks
         in
-          Ref.modify_ (_ `snoc` handler) other.onDeletes
+          Ref.modify_ (handler : _) other.onDeletes
       SetNull clear ->
         let
           handler :: DeleteHandler other
@@ -182,7 +180,7 @@ referencesOnDelete action f (Table other) key = Refers
                 Ref.modify_ (_ <> cRefs) extraChecks
                 pure (Right unit)
         in
-          Ref.modify_ (_ `snoc` handler) other.onDeletes
+          Ref.modify_ (handler : _) other.onDeletes
   }
 
 runDeleteHandlers :: forall row. Array (DeleteHandler row) -> Array row -> Ref (Effect Unit) -> Ref (Array (Effect Boolean)) -> Effect (Either Violation Unit)
@@ -193,7 +191,7 @@ runDeleteHandlers handlers deleted undo extraChecks = foldM step (Right unit) ha
 
 -- | A database of its own. Requests that outlive a crashing process always run outside any `Process`.
 newDatabase :: Aff Database
-newDatabase = pure (Database { losesAnswers: false, outside })
+newDatabase = pure (Database { losesAnswers: false })
 
 -- | The same database over a network that loses things. At any time, a batch may fail because no
 -- | answer comes. It may then have happened or not, or still happen later. That is also so when its
@@ -297,11 +295,11 @@ batch (Database db) name (Batch run) = makeAff \done ->
       -- If somebody still waits, it makes no difference whether it is lost or only late.
       giveUp = do
         Ref.write false waiting
-        unlessM (Ref.read happened) $ db.outside do
+        unlessM (Ref.read happened) $ outside do
           later (name <> " gets lost") (takeBack arrival) >>= flip Ref.write loss
     forget <- onCrash giveUp
     silence <- later (name <> " gets no answer") (takeBack answer *> forget *> giveUp *> unanswered)
-    db.outside do
+    outside do
       arrives <- later name do
         takeBack loss
         Ref.write true happened

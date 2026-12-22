@@ -17,15 +17,18 @@ import Control.Monad.ST as ST
 import Control.Monad.ST.Ref as STRef
 import Data.Array (all, any, elem, filter, head, last, length, mapMaybe, mapWithIndex, nub, null)
 import Data.Array.ST as STArray
-import Data.Foldable (foldl)
+import Data.Either (Either(..))
+import Data.Foldable (for_)
 import Data.List (List(..), toUnfoldable, (:))
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
 import Data.String (Pattern(..), Replacement(..), joinWith, replaceAll)
 import Data.Traversable (traverse)
+import Effect.Exception (Error, message, try)
+import Effect.Unsafe (unsafePerformEffect)
 import Proof.Machine.Forever (at, lasso)
 import Proof.Machine.Forever as Forever
-import Proof.Machine.Search (Machine, Rule(..))
+import Proof.Machine.Search (Machine, Rule(..), canonicalize, disagreement)
 import Unsafe.Reference (unsafeRefEq)
 
 -- | A single transition from one state to another via an action.
@@ -67,7 +70,7 @@ escapeMermaid =
 
 -- | Renders a machine's reachable state graph (bounded by at most `limit` states) as
 -- | a Mermaid `flowchart TD`, marking start states and states failing `always`,
--- | start `eachStep`, or `stopsOnlyWhen` rules.
+-- | start `eachStep`, or `stopsOnlyWhen` rules, or in which an action throws.
 stateGraph :: forall state action. Ord state => Show state => Show action => Int -> Machine state action -> Array (Rule state action) -> String
 stateGraph limit = stateGraphWith { limit, failing: const false }
 
@@ -84,6 +87,7 @@ stateGraphWith { limit, failing } machine rules = joinWith "\n" lines
     starts <- STArray.new
     edges <- STArray.new
     stuck <- STArray.new
+    thrown <- STArray.new
     truncated <- STRef.new false
     let
       addState state = do
@@ -117,24 +121,29 @@ stateGraphWith { limit, failing } machine rules = joinWith "\n" lines
           Just state | all (goesOnFrom state) rules -> do
             hasStep <- STRef.new false
             ST.foreach actions \{ nth: act, action } -> do
-              let after = machine.step state action
-              unless (unsafeRefEq after state || after == state) do
-                _ <- STRef.write true hasStep
-                addState (canon after) >>= case _ of
-                  Just to -> void (STArray.push { from, action: act, to } edges)
-                  Nothing -> pure unit
+              case stepped machine state action of
+                Left _ -> do
+                  _ <- STRef.write true hasStep
+                  void (STArray.push from thrown)
+                Right after -> unless (unsafeRefEq after state || after == state) do
+                  _ <- STRef.write true hasStep
+                  addState (canon after) >>= case _ of
+                    Just to -> void (STArray.push { from, action: act, to } edges)
+                    Nothing -> pure unit
             moved <- STRef.read hasStep
             unless moved (void (STArray.push from stuck))
           _ -> pure unit
-    { states: _, starts: _, edges: _, stuck: _, truncated: _ }
+    { states: _, starts: _, edges: _, stuck: _, thrown: _, truncated: _ }
       <$> STArray.unsafeFreeze states
       <*> STArray.unsafeFreeze starts
       <*> STArray.unsafeFreeze edges
       <*> STArray.unsafeFreeze stuck
+      <*> STArray.unsafeFreeze thrown
       <*> STRef.read truncated
 
   isFailing n st =
     failing st
+      || elem n explored.thrown
       || any alwaysBroken rules
       || (elem n explored.starts && any startBroken rules)
       || (elem n explored.stuck && any stopBroken rules)
@@ -177,8 +186,10 @@ stateGraphWith { limit, failing } machine rules = joinWith "\n" lines
 
   lines = header <> nodeLines <> edgeLines <> startLines <> failingLines
 
--- | Finds the first failing counterexample trace or liveness lasso within `limit` states.
-findTrace :: forall state action. Ord state => Machine state action -> Array (Rule state action) -> Int -> Maybe (Trace state action)
+-- | Finds the first failing counterexample trace or liveness lasso within `limit` states. If
+-- | there is none, but there are more states, it says so on the left. It doesn't look at
+-- | `canReach`, as no trace shows that something is never reached.
+findTrace :: forall state action. Ord state => Machine state action -> Array (Rule state action) -> Int -> Either String (Maybe (Trace state action))
 findTrace machine rules limit = ST.run do
   known <- STRef.new Map.empty
   seen <- STArray.new :: _ (STArray.STArray _ (Seen state))
@@ -232,6 +243,7 @@ findTrace machine rules limit = ST.run do
     ok <- isNothing <$> STRef.read found
     when ok do
       let st = canon raw
+      for_ (disagreement true rules raw) \reason -> recordTrace { reason, start: raw, steps: [], cycle: Nothing }
       _ <- visit (const Nothing) st
       ST.foreach rules case _ of
         EachStep name holds _ | not (holds st) -> do
@@ -254,28 +266,26 @@ findTrace machine rules limit = ST.run do
         ST.foreach actions \{ nth: act, action } -> do
           ok <- isNothing <$> STRef.read found
           when ok do
-            let after = machine.step state action
-            unless (unsafeRefEq after state || after == state) do
-              to <- visit (Just <<< { from, action: act, to: _ }) (canon after)
-              still <- isNothing <$> STRef.read found
-              when still do
-                let step = { from, action: act, to }
+            let
+              -- For what goes wrong in this step.
+              lastStep reason to = do
+                allSeen <- STArray.freeze seen
+                let path = pathTo allSeen from
+                recordTrace
+                  { reason
+                  , start: (at allSeen (maybe from _.from (head path))).state
+                  , steps: map (toStep allSeen) path <> [ { from: state, action, to } ]
+                  , cycle: Nothing
+                  }
+            case stepped machine state action of
+              Left error -> lastStep ("fails with \"" <> message error <> "\" in the last step:") state
+              Right after -> unless (unsafeRefEq after state || after == state) do
+                for_ (disagreement false rules after) \reason -> lastStep reason after
+                to <- visit (Just <<< { from, action: act, to: _ }) (canon after)
                 ST.foreach rules case _ of
-                  EachStep name _ holds | not (holds state action after) -> do
-                    still' <- isNothing <$> STRef.read found
-                    when still' do
-                      allSeen <- STArray.freeze seen
-                      let
-                        path = pathTo allSeen from
-                        startIdx = maybe from _.from (head path)
-                      recordTrace
-                        { reason: show name <> " doesn't hold for the last step:"
-                        , start: (at allSeen startIdx).state
-                        , steps: map (toStep allSeen) path <> [ { from: state, action, to: after } ]
-                        , cycle: Nothing
-                        }
+                  EachStep name _ holds | not (holds state action after) -> lastStep (show name <> " doesn't hold for the last step:") after
                   _ -> pure unit
-                void (STArray.push step steps)
+                void (STArray.push { from, action: act, to } steps)
         still <- isNothing <$> STRef.read found
         when still do
           possible <- STArray.unsafeFreeze steps
@@ -334,11 +344,17 @@ findTrace machine rules limit = ST.run do
         let good = map (holds <<< _.state) allSeen
         checkLiveness name "stay" { from: starts, inside: goesOn, needed: not <<< at good }
       _ -> pure unit
-  STRef.read found
+  first <- STRef.read found
+  tried <- STRef.read nth
+  all <- STArray.length seen
+  pure case first of
+    Nothing | tried < all -> Left ("nothing is wrong with the first " <> show tried <> " states, but there are more")
+    _ -> Right first
 
 -- | Renders a counterexample trace or liveness lasso as a Mermaid `flowchart TD`.
 -- | Prefix transitions use normal arrows (`-->`) and repeating cycle transitions
--- | use thick highlighted arrows (`==>`).
+-- | use thick highlighted arrows (`==>`). Steps are numbered with a colon, as Mermaid can take
+-- | `1. ` for a list.
 traceDiagram :: forall state action. Ord state => Show state => Show action => Trace state action -> String
 traceDiagram trace = joinWith "\n" lines
   where
@@ -373,14 +389,14 @@ traceDiagram trace = joinWith "\n" lines
     "  s" <> show n <> "[\"" <> escapeMermaid (show st) <> "\"]"
 
   prefixEdges = indexed.prefix # mapWithIndex \idx { from, action, to } ->
-    "  s" <> show from <> " -->|\"" <> show (idx + 1) <> ". " <> escapeMermaid (show action) <> "\"| s" <> show to
+    "  s" <> show from <> " -->|\"" <> show (idx + 1) <> ": " <> escapeMermaid (show action) <> "\"| s" <> show to
 
   offset = length indexed.prefix
 
   cycleEdges = case indexed.cycleSteps of
     Nothing -> []
     Just loop -> loop # mapWithIndex \idx { from, action, to } ->
-      "  s" <> show from <> " ==>|\"" <> show (offset + idx + 1) <> ". " <> escapeMermaid (show action) <> "\"| s" <> show to
+      "  s" <> show from <> " ==>|\"" <> show (offset + idx + 1) <> ": " <> escapeMermaid (show action) <> "\"| s" <> show to
 
   styleLines = case indexed.cycleSteps of
     Nothing ->
@@ -409,16 +425,16 @@ traceDiagram trace = joinWith "\n" lines
   lines = header <> nodeLines <> prefixEdges <> cycleEdges <> styleLines
 
 -- | Finds the first failing counterexample trace or liveness lasso (within `limit`
--- | states) and renders it as a Mermaid `flowchart TD`.
-counterexample :: forall state action. Ord state => Show state => Show action => Int -> Machine state action -> Array (Rule state action) -> Maybe String
-counterexample limit machine rules = map traceDiagram (findTrace machine rules limit)
+-- | states) and renders it as a Mermaid `flowchart TD`. See `findTrace`.
+counterexample :: forall state action. Ord state => Show state => Show action => Int -> Machine state action -> Array (Rule state action) -> Either String (Maybe String)
+counterexample limit machine rules = map (map traceDiagram) (findTrace machine rules limit)
 
-canonicalize :: forall state action. Array (Rule state action) -> state -> state
-canonicalize rules = foldl (>>>) identity
-  ( rules # mapMaybe case _ of
-      Canonical f -> Just f
-      _ -> Nothing
-  )
+-- | What a step leads to, or what it throws.
+stepped :: forall state action. Machine state action -> state -> action -> Either Error state
+stepped machine state action = unsafePerformEffect $ try do
+  -- It isn't called before `try` runs this.
+  _ <- pure unit
+  pure (machine.step state action)
 
 goesOnFrom :: forall state action. state -> Rule state action -> Boolean
 goesOnFrom state = case _ of

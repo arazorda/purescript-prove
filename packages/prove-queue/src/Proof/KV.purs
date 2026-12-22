@@ -21,18 +21,16 @@ module Proof.KV
 
 import Prelude
 
-import Data.Int (toNumber)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
-import Data.Time.Duration (Milliseconds(..))
 import Effect (Effect)
-import Effect.Aff (Aff, delay, error, killFiber, launchAff_, runAff, throwError)
+import Effect.Aff (Aff, error, throwError)
 import Effect.Class (liftEffect)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (anyTime)
-import Proof.Network (later, outside)
+import Proof.Queue.Expiry (expiresAfter, expiresAnyTime)
 
 -- | Monotonic version / ETag for optimistic concurrency control.
 newtype Version = Version Int
@@ -70,13 +68,12 @@ type Stored v =
 newtype Store k v = Store
   { versions :: Ref Int
   , data :: Ref (Map k (Stored v))
-  , outside :: Effect Unit -> Effect Unit
   }
 
 -- | Creates a new empty key-value store. TTL expiry always runs outside any `Process`
 -- | so it outlives crashing workers.
 newStore :: forall k v. Aff (Store k v)
-newStore = liftEffect $ map Store $ { versions: _, data: _, outside }
+newStore = liftEffect $ map Store $ { versions: _, data: _ }
   <$> Ref.new 0
   <*> Ref.new Map.empty
 
@@ -190,9 +187,11 @@ writeEntry store@(Store s) k v ttl = do
     Nothing -> pure unit
     Just old -> old.cancelTtl
   version <- Version <$> Ref.modify (_ + 1) s.versions
+  let expire = expireKey store k version
   cancelTtl <- case ttl of
     Nothing -> pure (pure unit)
-    Just mode -> startTtl s.outside mode (expireKey store k version)
+    Just AnyTime -> expiresAnyTime "ttl expires" expire
+    Just (AfterMs ms) -> expiresAfter ms expire
   Ref.modify_ (Map.insert k { value: v, version, cancelTtl }) s.data
   pure version
 
@@ -204,30 +203,3 @@ expireKey (Store s) k version = do
       Ref.write (Map.delete k current) s.data
       entry.cancelTtl
     _ -> pure unit
-
-startTtl :: (Effect Unit -> Effect Unit) -> Ttl -> Effect Unit -> Effect (Effect Unit)
-startTtl outside mode onExpire = case mode of
-  AnyTime -> do
-    cancelRef <- Ref.new (pure unit)
-    outside do
-      cancel <- later "ttl expires" onExpire
-      Ref.write cancel cancelRef
-    pure (join (Ref.read cancelRef))
-  AfterMs ms -> scheduleAfter outside ms onExpire
-
-scheduleAfter :: (Effect Unit -> Effect Unit) -> Int -> Effect Unit -> Effect (Effect Unit)
-scheduleAfter outside ms action = do
-  fiberRef <- Ref.new Nothing
-  cancelled <- Ref.new false
-  outside do
-    fiber <- runAff (\_ -> pure unit) do
-      delay (Milliseconds (toNumber ms))
-      liftEffect (unlessM (Ref.read cancelled) action)
-    Ref.write (Just fiber) fiberRef
-  pure do
-    Ref.write true cancelled
-    Ref.read fiberRef >>= case _ of
-      Nothing -> pure unit
-      Just fiber -> do
-        Ref.write Nothing fiberRef
-        outside (launchAff_ (killFiber (error "cancelled") fiber))

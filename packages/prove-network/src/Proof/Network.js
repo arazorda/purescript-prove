@@ -4,6 +4,8 @@ const explorer = globalThis[Symbol.for("purs-prove.explorer")];
 export const newProcessImpl = (name) => () => ({
   name,
   crashed: [],
+  // How often it has crashed.
+  epoch: 0,
   cell: explorer.cell("process"),
   blocked: new Map(),
   linkCell: explorer.cell("link"),
@@ -13,7 +15,7 @@ export const nameOf = (process) => process.name;
 
 export const later = (name) => (run) => () => explorer.anyTime(name, run);
 
-export const inside = (process) => (task) => (run) => () => explorer.within({ who: `${process.name}, ${task}`, process }, run);
+export const inside = (process) => (task) => (run) => () => explorer.within({ who: `${process.name}, ${task}`, process, epoch: process.epoch }, run);
 
 export const outside = (run) => () => explorer.within({ who: "" }, run);
 
@@ -60,6 +62,7 @@ export const onCrash = (undo) => () => {
   const { process } = explorer.context();
   if (!process) return () => {};
   explorer.touch(process.cell, false);
+  if (explorer.isGone()) return () => {};
   const run = () => undo();
   process.crashed.push(run);
   return () => {
