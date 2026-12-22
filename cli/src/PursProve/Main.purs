@@ -136,7 +136,8 @@ load options = do
   compile files = void (succeed "purs" ([ "compile", "--codegen", "corefn,docs,js", "--output", options.output ] <> files))
   succeed program' args = do
     result <- run program' args
-    when (result.status /= 0) (fail (program' <> " failed\n" <> result.stdout <> result.stderr))
+    -- `purs` has its errors in the first and its progress in the other, `spago` all in the other.
+    when (result.status /= 0) (fail (program' <> " failed\n" <> if result.stdout == "" then result.stderr else result.stdout))
     pure result.stdout
 
   -- The compiler only describes what a module exports. To learn the types of the rest, it

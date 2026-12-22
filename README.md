@@ -33,39 +33,131 @@ src/Lists/Proofs.purs:9:18  Lists.Proofs.appendNil
 You need `purs`, `spago` and [`elan`](https://lean-lang.org/install), which installs
 the right Lean by itself.
 
-This isn't on npm yet. Installing it from git builds it, if your npm runs scripts:
+This isn't on npm yet, so install it from git. It is built when it is installed, for which npm
+has to run scripts:
 
 ```sh
-npm install --save-dev github:arazorda/purescript-prove
+npm install --save-dev --ignore-scripts=false github:arazorda/purescript-prove
 ```
-
-If not (`npm config get ignore-scripts`), run `npm install && npm run build && npm pack` in a
-checkout, and install the file that makes.
 
 ```yaml
 # spago.yaml
+package:
+  dependencies: # and what you already have
+    - prove
+    - prove-aff
 workspace:
   extraPackages:
     prove:
       git: https://github.com/arazorda/purescript-prove.git
       ref: main # or better, a commit
       subdir: packages/prove
-    # The same with `subdir: aff` for concurrent programs, `network` for programs in
-    # several processes, `database` for transactions, and `machine` for state machines
-    prove-aff: ...
-    prove-network: ...
-    prove-database: ...
-    prove-machine: ...
+    prove-aff:
+      git: https://github.com/arazorda/purescript-prove.git
+      ref: main
+      subdir: packages/prove-aff
 ```
 
-Add those you use to the `dependencies` of your package, and run this in your project:
+Each of these is a folder in [packages](packages). Take those you need:
 
-```sh
-npx purs-prove
+| | |
+|---|---|
+| `prove` | Theorems |
+| `prove-aff` | Concurrent programs |
+| `prove-network` | Programs in several processes. Needs `prove-aff` |
+| `prove-database` | Transactions. Needs `prove-aff` and `prove-network` |
+| `prove-machine` | State machines |
+
+## Quick start
+
+Say this is in your shop, in `src/Stock.purs`:
+
+```purescript
+module Stock where
+
+import Prelude
+
+import Effect.Aff (Aff)
+
+data Coupon = NoCoupon | HalfPrice
+
+price :: Coupon -> Int -> Int
+price coupon full = case coupon of
+  NoCoupon -> full
+  HalfPrice -> full / 2
+
+type Store = { read :: Aff Int, write :: Int -> Aff Unit }
+
+-- | Takes one item, if there is one left.
+buy :: Store -> Aff Boolean
+buy store = do
+  left <- store.read
+  if left > 0 then true <$ store.write (left - 1)
+  else pure false
 ```
 
-It exits with 1 if anything fails. Pass module names to check only those, and `--help`
-for the options.
+`price` is pure, so you can prove something about it for every input. In
+`src/Stock/Proofs.purs`:
+
+```purescript
+module Stock.Proofs where
+
+import Prelude
+
+import Proof (Theorem, holds, qed, theorem, (==>))
+import Stock (Coupon(..), price)
+
+neverMore :: Coupon -> Int -> Theorem
+neverMore coupon full = theorem (holds (full >= 0) ==> holds (price coupon full <= full)) case coupon of
+  NoCoupon -> qed
+  HalfPrice -> qed
+```
+
+`buy` talks to a database, which it gets as an argument. Your app gives it the real one, and a
+check a simple one. In `src/Stock/Checks.purs`, two people want the last item:
+
+```purescript
+module Stock.Checks where
+
+import Prelude
+
+import Control.Parallel (parallel, sequential)
+import Effect.Class (liftEffect)
+import Effect.Ref as Ref
+import Proof.Concurrent (EveryOrder, anyTime, everyOrder)
+import Stock (buy)
+
+lastItem :: EveryOrder
+lastItem = everyOrder do
+  stock <- liftEffect (Ref.new 1)
+  let
+    store =
+      { read: anyTime "reading" *> liftEffect (Ref.read stock)
+      , write: \n -> anyTime "writing" *> liftEffect (Ref.write n stock)
+      }
+  bought <- sequential ({ a: _, b: _ } <$> parallel (buy store) <*> parallel (buy store))
+  pure (not (bought.a && bought.b))
+```
+
+Now run `npx purs-prove` in your project:
+
+```
+PROVED  Stock.Proofs.neverMore
+FAILED  Stock.Checks.lastItem
+
+src/Stock/Checks.purs:11:1  Stock.Checks.lastItem
+    false in this order:
+      1. reading (number 1)
+      2. reading (number 2)
+      3. writing (number 1)
+      4. writing (number 2)
+```
+
+Both read that there is one left, and both get it. If the store has a single `takeOne` instead,
+for `UPDATE stock SET left = left - 1 WHERE left > 0`, the check passes.
+
+It exits with 1 if anything fails, so in CI it is one more step. Pass module names to check
+only those, and `--help` for the options.
 
 ## Writing theorems
 
