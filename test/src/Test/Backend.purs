@@ -57,6 +57,10 @@ main = report do
   { stdout, stderr } <- run "spago" [ "sources", "--json", "-p", "prove-test" ]
   sources <- either (fails <<< (stderr <> _) <<< printJsonDecodeError) pure (decodeJson =<< parseJson stdout)
   liftEffect (compile sources)
+  test "AST instrumentation handles reformatted runtime modules and rejects unknown code" do
+    equal "Effect.Aff" "" =<< liftEffect (checkAstInstrumentation "Effect.Aff" "foreign.js")
+    equal "Effect.AVar" "" =<< liftEffect (checkAstInstrumentation "Effect.AVar" "foreign.js")
+    equal "Control.Monad.ST.Global" "" =<< liftEffect (checkAstInstrumentation "Control.Monad.ST.Global" "index.js")
   test "every order is tried if purs-backend-es is another one" do
     { unknown } <- toAffE (pretendingImpl "v9.9.9" (buildImpl [ "Test.Skipping" ]))
     equal "reasons" [ "`purs-backend-es` v9.9.9, which may do something that this doesn't know" ] (concat unknown)
@@ -82,3 +86,6 @@ foreign import pretendingImpl :: forall a. String -> Effect (Promise a) -> Effec
 
 -- | Whether it is clear when this code reads and writes something.
 foreign import isKnown :: String -> Boolean
+
+-- | Checks AST instrumentation on the compiled module, a reformatted copy, and invalid inputs.
+foreign import checkAstInstrumentation :: String -> String -> Effect String

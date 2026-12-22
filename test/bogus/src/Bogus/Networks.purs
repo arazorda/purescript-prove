@@ -2,12 +2,13 @@ module Bogus.Networks where
 
 import Prelude
 
+import Data.Either (isLeft)
 import Effect.Aff (Aff, attempt, bracket, forkAff)
 import Effect.Class (liftEffect)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (EveryOrder, anyTime, everyOrder, untilQuiet)
-import Proof.Network (crash, newProcess, onCrash, request, start)
+import Proof.Network (crash, newProcess, onCrash, partition, request, requestAtLeastOnce, start)
 
 charge :: Ref Int -> Aff Unit
 charge charges = anyTime "charges" *> liftEffect (Ref.modify_ (_ + 1) charges)
@@ -46,3 +47,28 @@ staysConnected = everyOrder do
     void (onCrash (Ref.write false open))
   crash server
   liftEffect (Ref.read open)
+
+-- | A network that can deliver a request twice breaks a non-idempotent handler.
+notIdempotent :: EveryOrder
+notIdempotent = everyOrder do
+  charges <- liftEffect (Ref.new 0)
+  server <- newProcess "server"
+  void (attempt (requestAtLeastOnce server "paying" (charge charges)))
+  untilQuiet
+  liftEffect (Ref.read charges <#> (_ < 2))
+
+-- | A network partition causes both nodes to believe the other is down and elect themselves.
+splitBrain :: EveryOrder
+splitBrain = everyOrder do
+  leaders <- liftEffect (Ref.new 0)
+  left <- newProcess "left"
+  right <- newProcess "right"
+  _ <- forkAff (void (partition left right))
+  let
+    elect me peer = start me "checking peer" do
+      res <- attempt (request peer "heartbeat" (pure unit))
+      when (isLeft res) (liftEffect (Ref.modify_ (_ + 1) leaders))
+  elect left right
+  elect right left
+  untilQuiet
+  liftEffect (Ref.read leaders <#> (_ <= 1))

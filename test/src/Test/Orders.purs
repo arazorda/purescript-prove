@@ -6,7 +6,7 @@ import Prelude
 
 import Data.Array (filter, foldM, head, index, length, mapWithIndex, null, sortWith, snoc, (..), (:))
 import Data.DateTime.Instant (unInstant)
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.Foldable (for_, minimum, sum)
 import Data.Int (toNumber)
 import Data.JSDate as JSDate
@@ -18,7 +18,7 @@ import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (for)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Effect.Aff (Aff, attempt, error, forkAff, killFiber)
+import Effect.Aff (Aff, attempt, error, forkAff, joinFiber, killFiber)
 import Effect.Class (liftEffect)
 import Effect.Now (now)
 import Effect.Random as Random
@@ -26,7 +26,7 @@ import Effect.Ref as Ref
 import Effect.Timer (clearInterval, setInterval, setTimeout)
 import Proof.Concurrent (EveryOrder(..), choose, everyOrder, untilQuiet)
 import Proof.Concurrent as Concurrent
-import Proof.Network (newProcess, request)
+import Proof.Network (crash, later, newProcess, outside, partition, request, requestAtLeastOnce, start)
 import Test.Explorer (anyTime, explore, setImmediate)
 import Test.Random (Random, below, chance, newRandom, oneOf)
 import Test.Report (equal, holds, report, test)
@@ -159,6 +159,90 @@ main = report do
       finished true
     equal "verdict" { verdict: "checked", text: "1 order" } result
     equal "never fired after completion" 0 =<< liftEffect (Ref.read fired)
+  test "Source-DPOR skips independent concurrent steps without wasted runs" do
+    result <- explore { limit: 5, samples: 0, seed: 1, skip: true } $ everyOrder do
+      for_ (1 .. 8) \i -> do
+        ref <- liftEffect (Ref.new 0)
+        void $ forkAff do
+          Concurrent.anyTime ("work " <> show i)
+          liftEffect (Ref.write i ref)
+      untilQuiet
+      pure true
+    equal "independent steps take 1 order" { verdict: "checked", text: "1 order" } result
+  test "failure trace minimization strips unrelated detours from counterexamples" do
+    result <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
+      x <- liftEffect (Ref.new 0)
+      _ <- forkAff (Concurrent.anyTime "noise 1" *> Concurrent.anyTime "noise 2")
+      f1 <- forkAff (Concurrent.anyTime "set 1" *> liftEffect (Ref.write 1 x))
+      f2 <- forkAff (Concurrent.anyTime "set 2" *> liftEffect (Ref.write 2 x))
+      joinFiber f1
+      joinFiber f2
+      v <- liftEffect (Ref.read x)
+      pure (v == 2)
+    equal "verdict" "failed" result.verdict
+    holds ("expected minimized trace without noise:\n" <> result.text) (not (contains (Pattern "noise 2") result.text))
+  test "outside schedules work that survives process crashes" do
+    result <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
+      survived <- liftEffect (Ref.new false)
+      p <- newProcess "worker"
+      start p "setup" $ liftEffect $ outside $ void $ later "external callback" (Ref.write true survived)
+      crash p
+      untilQuiet
+      liftEffect (Ref.read survived)
+    equal "outside survives crash" "checked" result.verdict
+  test "requestAtLeastOnce catches non-idempotent handlers and allows idempotent ones" do
+    nonIdempotent <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
+      charges <- liftEffect (Ref.new 0)
+      server <- newProcess "server"
+      void $ attempt $ requestAtLeastOnce server "charge" (liftEffect (Ref.modify_ (_ + 1) charges))
+      untilQuiet
+      liftEffect (Ref.read charges <#> (_ <= 1))
+    equal "non-idempotent fails" "failed" nonIdempotent.verdict
+    holds ("should mention duplicate:\n" <> nonIdempotent.text) (contains (Pattern "duplicate") nonIdempotent.text)
+    seen <- liftEffect (Ref.new Set.empty)
+    idempotent <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
+      count <- liftEffect (Ref.new 0)
+      server <- newProcess "server"
+      void $ attempt $ requestAtLeastOnce server "ping" (liftEffect (Ref.modify_ (_ + 1) count))
+      untilQuiet
+      n <- liftEffect (Ref.read count)
+      liftEffect (Ref.modify_ (Set.insert n) seen)
+      pure true
+    equal "idempotent passes" "checked" idempotent.verdict
+    equal "sees 0, 1, and 2 deliveries" (Set.fromFoldable [ 0, 1, 2 ]) =<< liftEffect (Ref.read seen)
+  test "partition blocks requests between partitioned processes until healed" do
+    cAnswered <- liftEffect (Ref.new false)
+    blocked <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
+      a <- newProcess "a"
+      b <- newProcess "b"
+      c <- newProcess "c"
+      deliveredToB <- liftEffect (Ref.new false)
+      answeredByB <- liftEffect (Ref.new false)
+      _ <- partition a b
+      start a "calling" do
+        resB <- attempt (request b "ping-b" (liftEffect (Ref.write true deliveredToB)))
+        when (isRight resB) (liftEffect (Ref.write true answeredByB))
+        resC <- attempt (request c "ping-c" (pure unit))
+        when (isRight resC) (liftEffect (Ref.write true cAnswered))
+      untilQuiet
+      bDel <- liftEffect (Ref.read deliveredToB)
+      bAns <- liftEffect (Ref.read answeredByB)
+      pure (not bDel && not bAns)
+    equal "partition blocks a <-> b" "checked" blocked.verdict
+    equal "partition does not block a <-> c" true =<< liftEffect (Ref.read cAnswered)
+    healed <- liftEffect (Ref.new false)
+    recovered <- explore { limit: 1000, samples: 0, seed: 1, skip: true } $ everyOrder do
+      a <- newProcess "a"
+      b <- newProcess "b"
+      heal <- partition a b
+      liftEffect heal
+      start a "calling" do
+        res <- attempt (request b "ping" (pure unit))
+        when (isRight res) (liftEffect (Ref.write true healed))
+      untilQuiet
+      pure true
+    equal "healed passes" "checked" recovered.verdict
+    equal "can answer after heal" true =<< liftEffect (Ref.read healed)
   where
   time = do
     Milliseconds now' <- unInstant <$> now

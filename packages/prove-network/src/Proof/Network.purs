@@ -1,6 +1,7 @@
--- | Programs that run in several processes, for an `EveryOrder`. A process can crash, and
--- | what is sent between two of them can get lost or come late.
-module Proof.Network (Process, crash, later, newProcess, onCrash, request, resumeHere, start) where
+-- | Programs that run in several processes, for an `EveryOrder`. A process can crash, the
+-- | network can split between processes, and what is sent between two of them can get lost,
+-- | duplicated, or come late.
+module Proof.Network (Process, crash, later, newProcess, onCrash, outside, partition, request, requestAtLeastOnce, resumeHere, start) where
 
 import Prelude
 
@@ -10,7 +11,7 @@ import Effect.Aff (Aff, effectCanceler, launchAff_, makeAff, runAff_)
 import Effect.Class (liftEffect)
 import Effect.Exception (error)
 import Effect.Ref as Ref
-import Proof.Concurrent (anyTime)
+import Proof.Concurrent (anyTime, choose)
 
 -- | Something that can crash by itself, such as a server or a browser tab.
 foreign import data Process :: Type
@@ -24,6 +25,11 @@ newProcess name = liftEffect (newProcessImpl name)
 crash :: Process -> Aff Unit
 crash process = anyTime (nameOf process <> " crashes") *> liftEffect (crashImpl process)
 
+-- | At some point, the network splits between two processes so requests between them
+-- | cannot be delivered or answered. Returns an effect that heals the partition.
+partition :: Process -> Process -> Aff (Effect Unit)
+partition a b = anyTime (nameOf a <> " and " <> nameOf b <> " partition") *> liftEffect (partitionImpl a b)
+
 -- | Runs something in a process, without waiting for it. The name is for showing an order.
 start :: Process -> String -> Aff Unit -> Aff Unit
 start process task program = liftEffect (inside process task (launchAff_ program))
@@ -32,17 +38,40 @@ start process task program = liftEffect (inside process task (launchAff_ program
 -- | comes, which can happen at any time. The other process doesn't notice: it may be done,
 -- | on its way, or only get the request later.
 request :: forall a. Process -> String -> Aff a -> Aff a
-request process task handler = makeAff \done -> do
+request process task handler = sendRequest process task 1 handler
+
+-- | Like `request`, except the network may drop the request or deliver it more than once
+-- | (0, 1, or 2 times). Useful for checking that handlers are idempotent.
+requestAtLeastOnce :: forall a. Process -> String -> Aff a -> Aff a
+requestAtLeastOnce process task handler = do
+  deliveries <- choose (task <> " deliveries") [ 1, 0, 2 ]
+  sendRequest process task deliveries handler
+
+sendRequest :: forall a. Process -> String -> Int -> Aff a -> Aff a
+sendRequest process task deliveries handler = makeAff \done -> do
   waiting <- Ref.new true
   answered <- Ref.new (pure unit)
+  isBlocked <- linkTo process
   resume <- resumeHere
-  let close = Ref.write false waiting *> join (Ref.read answered)
+  let close = Ref.write false waiting *> join (Ref.read answered) *> Ref.write (pure unit) answered
   forget <- later (task <> " gets no answer") (close *> done (Left (error ("no answer to " <> task))))
-  inside process task do
-    anyTime "gets the request" *> handler # runAff_ \answer ->
-      whenM (Ref.read waiting) $ resume do
-        later (task <> " gets an answer") (forget *> done answer) >>= flip Ref.write answered
+  let
+    deliver label = inside process task do
+      (anyTime label *> liftEffect isBlocked) # runAff_ case _ of
+        Right false -> handler # runAff_ \answer ->
+          whenM (Ref.read waiting) $ resume do
+            cancel <- later (task <> " gets an answer") do
+              unlessM isBlocked do
+                whenM (Ref.read waiting) (close *> forget *> done answer)
+            Ref.modify_ (_ *> cancel) answered
+        _ -> pure unit
+  when (deliveries >= 1) (deliver "gets the request")
+  when (deliveries >= 2) (deliver "gets a duplicate request")
   pure (effectCanceler (close *> forget))
+
+-- | Runs an effect outside of any process, such as for a database or message broker
+-- | created inside a helper.
+foreign import outside :: Effect Unit -> Effect Unit
 
 -- | For what lives outside of a process, such as a database, and calls it back from
 -- | somewhere else. Runs such a call as part of what asked for it.
@@ -58,3 +87,5 @@ foreign import nameOf :: Process -> String
 foreign import later :: String -> Effect Unit -> Effect (Effect Unit)
 foreign import inside :: Process -> String -> Effect Unit -> Effect Unit
 foreign import crashImpl :: Process -> Effect Unit
+foreign import partitionImpl :: Process -> Process -> Effect (Effect Unit)
+foreign import linkTo :: Process -> Effect (Effect Boolean)
