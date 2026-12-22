@@ -3,7 +3,7 @@
 -- | the server of libSQL.
 module Proof.Turso
   ( Batch
-  , Constraint
+  , TableConstraint
   , Database
   , Query
   , Table
@@ -62,7 +62,7 @@ newtype Table row = Table
   , references :: Ref (Array (Effect Boolean))
   }
 
-data Constraint row
+data TableConstraint row
   = IsChecked { name :: String, holds :: row -> Boolean }
   | IsUnique { name :: String, same :: row -> row -> Boolean }
   | Refers { fine :: Array row -> Effect Boolean, toldBy :: Effect Boolean -> Effect Unit }
@@ -81,25 +81,25 @@ instance Show Violation where
     ForeignKey -> "ForeignKey"
 
 -- | `CHECK`. The name is the one after `CONSTRAINT`, or without that the SQL in the parentheses.
-check :: forall row. String -> (row -> Boolean) -> Constraint row
+check :: forall row. String -> (row -> Boolean) -> TableConstraint row
 check name holds = IsChecked { name, holds }
 
 -- | `UNIQUE` or `PRIMARY KEY`. The name has the table and column, such as `"orders.id"`, or
 -- | `"lines.order, lines.item"` if there are more.
-unique :: forall row a. Eq a => String -> (row -> a) -> Constraint row
+unique :: forall row a. Eq a => String -> (row -> a) -> TableConstraint row
 unique name f = IsUnique { name, same: \a b -> f a == f b }
 
 -- | The same for what can be `NULL`, which any number of rows may have.
-uniqueMaybe :: forall row a. Eq a => String -> (row -> Maybe a) -> Constraint row
+uniqueMaybe :: forall row a. Eq a => String -> (row -> Maybe a) -> TableConstraint row
 uniqueMaybe name f = IsUnique { name, same: \a b -> isJust (f a) && f a == f b }
 
 -- | `REFERENCES`. There always has to be a row with this in the other table, where it has to be
 -- | unique.
-references :: forall row other a. Eq a => (row -> a) -> Table other -> (other -> a) -> Constraint row
+references :: forall row other a. Eq a => (row -> a) -> Table other -> (other -> a) -> TableConstraint row
 references f = referencesMaybe (Just <<< f)
 
 -- | The same for what can be `NULL`, which refers to nothing.
-referencesMaybe :: forall row other a. Eq a => (row -> Maybe a) -> Table other -> (other -> a) -> Constraint row
+referencesMaybe :: forall row other a. Eq a => (row -> Maybe a) -> Table other -> (other -> a) -> TableConstraint row
 referencesMaybe f (Table other) key = Refers
   { fine: \here -> Ref.read other.rows <#> \there -> all (\a -> any (\b -> key b == a) there) (mapMaybe f here)
   , toldBy: \fine -> Ref.modify_ (_ `snoc` fine) other.references
@@ -117,7 +117,7 @@ mayLoseAnswers (Database db) = Database db { losesAnswers = true }
 -- | A table, and what is in it at the start. The constraints go in the order that they have in
 -- | `CREATE TABLE`, except that an `INTEGER PRIMARY KEY` goes last: if a row breaks several of the
 -- | unique ones, SQLite names that one, and otherwise the last.
-table :: forall row. Database -> Array (Constraint row) -> Array row -> Aff (Table row)
+table :: forall row. Database -> Array (TableConstraint row) -> Array row -> Aff (Table row)
 table _ constraints start = liftEffect do
   own <- Ref.new []
   told <- Ref.new []
