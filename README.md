@@ -33,9 +33,14 @@ src/Lists/Proofs.purs:9:18  Lists.Proofs.appendNil
 You need `purs`, `spago` and [`elan`](https://lean-lang.org/install), which installs
 the right Lean by itself.
 
+This isn't on npm yet. Installing it from git builds it, if your npm runs scripts:
+
 ```sh
 npm install --save-dev github:arazorda/purescript-prove
 ```
+
+If not (`npm config get ignore-scripts`), run `npm install && npm run build && npm pack` in a
+checkout, and install the file that makes.
 
 ```yaml
 # spago.yaml
