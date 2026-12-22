@@ -14,7 +14,7 @@ import Data.Array (all, any, catMaybes, deleteAt, drop, dropWhile, filter, find,
 import Data.Array.ST (STArray)
 import Data.Array.ST as STArray
 import Data.Either (Either(..))
-import Data.Foldable (fold)
+import Data.Foldable (fold, foldl)
 import Data.Function (applyN)
 import Data.List (List(..), reverse, toUnfoldable, (:))
 import Data.Map as Map
@@ -56,6 +56,7 @@ data Rule state action
   | Fair (action -> Boolean)
   | StronglyFair (action -> Boolean)
   | OnlyWhile (state -> Boolean)
+  | Canonical (state -> state)
 
 -- | How many states to try, and if there are more, how many random runs.
 type Settings = { limit :: Int, samples :: Int, seed :: Int }
@@ -137,9 +138,10 @@ search machine rules { limit, samples, seed } = do
             pure n
 
       begin state = do
-        n <- visit (const Nothing) state
+        let canonicalState = canon state
+        n <- visit (const Nothing) canonicalState
         foreachE rules case _ of
-          EachStep name holds _ | not (holds state) -> broken (show name <> " doesn't hold at the start:") n mempty
+          EachStep name holds _ | not (holds canonicalState) -> broken (show name <> " doesn't hold at the start:") n mempty
           _ -> pure unit
         pure n
 
@@ -159,15 +161,14 @@ search machine rules { limit, samples, seed } = do
               case result of
                 Left error -> broken ("fails with \"" <> message error <> "\":") from (const [ Took nth ])
                 -- Most often it is the very same one, which is quicker to see.
-                Right after | unsafeRefEq after state -> pure unit
+                Right after | unsafeRefEq after state || after == state -> pure unit
                 Right after -> do
-                  to <- visit (Just <<< { from, action: nth, to: _ }) after
-                  when (to /= from) do
-                    let step = { from, action: nth, to }
-                    foreachE rules case _ of
-                      EachStep name _ holds | not (holds state action after) -> broken (show name <> " doesn't hold for the last step:") from (_ `stepsIn` [ step ])
-                      _ -> pure unit
-                    void (toEffect (STArray.push step steps))
+                  to <- visit (Just <<< { from, action: nth, to: _ }) (canon after)
+                  let step = { from, action: nth, to }
+                  foreachE rules case _ of
+                    EachStep name _ holds | not (holds state action after) -> broken (show name <> " doesn't hold for the last step:") from (const [ Took nth, Note (changes (show state) (show after)) ])
+                    _ -> pure unit
+                  void (toEffect (STArray.push step steps))
             possible <- toEffect (STArray.unsafeFreeze steps)
             void (toEffect (STArray.poke from (Just possible) graph))
             when (null possible) $ foreachE rules case _ of
@@ -214,6 +215,12 @@ search machine rules { limit, samples, seed } = do
             never name "stay" { from: starts, inside: goesOn, needed: not <<< at good }
           _ -> pure unit
     pure { begin, expandAll, walk, last }
+
+  canon = foldl (>>>) identity
+    ( rules # mapMaybe case _ of
+        Canonical f -> Just f
+        _ -> Nothing
+    )
 
   goesOnFrom state = case _ of
     OnlyWhile holds -> holds state

@@ -6,6 +6,7 @@ module Proof.Machine
   , againAndAgain
   , always
   , canReach
+  , canonical
   , eachStep
   , everyState
   , eventually
@@ -23,6 +24,7 @@ import Prelude
 
 import Data.Array (any, elem)
 import Effect (Effect)
+import Proof.Machine.Diagram (Trace, Transition, counterexample, escapeMermaid, findTrace, stateGraph, stateGraphWith, traceDiagram) as Exports
 import Proof.Machine.Search (Machine, Result, Rule(..), Settings, search)
 import Proof.Machine.Search (Machine, Rule) as Exports
 import Proof.Machine.Values (class Values, Bounds, small, values, valuesFrom) as Exports
@@ -97,3 +99,11 @@ stronglyFair = StronglyFair
 -- | states. What happens after those isn't checked.
 onlyWhile :: forall state action. (state -> Boolean) -> Rule state action
 onlyWhile = OnlyWhile
+
+-- | Maps equivalent states to a single canonical representative, collapsing symmetric
+-- | states such as interchangeable workers, users, or IDs during search.
+-- |
+-- | The function must preserve every checked property and transition equivalence
+-- | (including which fairness groups are enabled and taken).
+canonical :: forall state action. (state -> state) -> Rule state action
+canonical = Canonical
