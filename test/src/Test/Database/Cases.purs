@@ -1,5 +1,5 @@
 -- | Random transactions that run at the same time.
-module Test.Database.Cases (Case, Entry, Statement(..), cases, level, shown, start) where
+module Test.Database.Cases (Case, Entry, Statement(..), cases, insertIfNewWriteSkew, level, shown, start) where
 
 import Prelude
 
@@ -36,6 +36,17 @@ type Case = { isolation :: Isolation, unique :: Boolean, programs :: Array (Arra
 start :: Array Entry
 start = [ { id: 1, n: 1 }, { id: 2, n: 2 }, { id: 3, n: 3 } ]
 
+-- | `ON CONFLICT DO NOTHING` does not take an `SIReadLock` in Postgres, so both can commit.
+insertIfNewWriteSkew :: Case
+insertIfNewWriteSkew =
+  { isolation: Serializable
+  , unique: false
+  , programs:
+      [ [ InsertIfNew { id: 1, n: 1 }, Insert { id: 4, n: 4 } ]
+      , [ Select 4, Delete 1 ]
+      ]
+  }
+
 -- | The same ones each time, unless RUNS or SEED say something else.
 cases :: Effect (Array Case)
 cases = do
@@ -58,12 +69,13 @@ cases = do
       , InsertIfNew <$> row
       , InsertIfNew <$> row
       ]
-  sequence $ replicate runs do
+  generated <- sequence $ replicate runs do
     three <- chance random 25
     { isolation: _, unique: _, programs: _ }
       <$> oneOf random [ ReadCommitted, RepeatableRead, Serializable ]
       <*> chance random 50
       <*> sequence (replicate (if three then 3 else 2) (from1 (if three then 2 else 3) >>= \size -> sequence (replicate size statement)))
+  pure ([ insertIfNewWriteSkew ] <> generated)
 
 level :: Isolation -> String
 level = case _ of

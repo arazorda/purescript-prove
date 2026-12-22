@@ -20,6 +20,9 @@ import Test.Turso.Sqld (allAtOnce, endsIn, installed, withServer)
 
 main :: Effect Unit
 main = report do
+  checks <- exploring "Test.Turso.Checks"
+  say (checks.stdout <> checks.stderr)
+  equal "Test.Turso.Checks failed" 0 checks.status
   ready <- liftEffect installed
   if not ready then say "- skipped, as it needs sqld: batches end as they end in Turso\n"
   else test "batches end as they end in Turso" do

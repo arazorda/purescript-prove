@@ -113,6 +113,14 @@ movesUp = everyOrder do
   _ <- attempt (batch db "moves" (update places (const true) \p -> p { nth = p.nth + 1 }))
   pure true
 
+-- | Fails with `t.b` if row 1 goes first, and with `t.a` if row 2 goes first.
+oldVsNewUniqueOrder :: EveryOrder
+oldVsNewUniqueOrder = everyOrder do
+  db <- newDatabase
+  t <- table db [ unique "t.b" _.b, unique "t.a" _.a ] [ { id: 1, a: 1, b: 1 }, { id: 2, a: 2, b: 2 }, { id: 3, a: 3, b: 9 } ]
+  _ <- attempt (batch db "updates" (update t (\r -> r.id /= 3) \r -> if r.id == 1 then r { a = 9, b = 9 } else r { a = 9, b = 2 }))
+  pure true
+
 startsBroken :: EveryOrder
 startsBroken = everyOrder do
   db <- newDatabase

@@ -2,13 +2,15 @@ module Bogus.Databases where
 
 import Prelude
 
-import Control.Parallel (parTraverse_)
+import Control.Parallel (parTraverse_, parallel, sequential)
 import Data.Array (length, null)
+import Data.Either (isRight)
 import Data.Foldable (sum)
 import Effect.Aff (Aff, attempt)
 import Effect.Class (liftEffect)
+import Effect.Ref as Ref
 import Proof.Concurrent (EveryOrder, everyOrder)
-import Proof.Database (Isolation(..), insert, newDatabase, rows, select, selectForUpdate, table, transaction, unique, update)
+import Proof.Database (Isolation(..), delete, insert, insertIfNew, newDatabase, rows, select, selectForUpdate, table, transaction, unique, update)
 
 type Account = { id :: Int, money :: Int }
 
@@ -73,3 +75,24 @@ goesOn = everyOrder do
     _ <- attempt (insert tx users { id: 2, email: "a" })
     void (attempt (insert tx users { id: 3, email: "b" }))
   liftEffect (rows users <#> \all -> length all == 2)
+
+-- | In Postgres, `ON CONFLICT DO NOTHING` does not take an `SIReadLock` on a conflicting row,
+-- | so even under `Serializable` both transactions can commit with write skew.
+insertIfNewWriteSkew :: EveryOrder
+insertIfNewWriteSkew = everyOrder do
+  db <- newDatabase
+  t <- table db "t" _.id [] [ { id: 1, n: 1 } ]
+  sawConflict <- liftEffect (Ref.new false)
+  sawEmpty <- liftEffect (Ref.new false)
+  let
+    t1 = transaction db Serializable \tx -> do
+      inserted <- insertIfNew tx t { id: 1, n: 1 }
+      insert tx t { id: 2, n: 2 }
+      liftEffect (Ref.write (not inserted) sawConflict)
+    t2 = transaction db Serializable \tx -> do
+      found <- select tx t (\r -> r.id == 2)
+      void (delete tx t (\r -> r.id == 1))
+      liftEffect (Ref.write (null found) sawEmpty)
+  { r1, r2 } <- sequential ({ r1: _, r2: _ } <$> parallel (attempt t1) <*> parallel (attempt t2))
+  both <- liftEffect ((&&) <$> Ref.read sawConflict <*> Ref.read sawEmpty)
+  pure (not (isRight r1 && isRight r2 && both))

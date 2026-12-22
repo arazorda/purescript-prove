@@ -105,6 +105,8 @@ referencesMaybe f (Table other) key = Refers
   , toldBy: \fine -> Ref.modify_ (_ `snoc` fine) other.references
   }
 
+-- | A database of its own. Make it outside of any `Process` (at the top of an `EveryOrder`),
+-- | because it keeps the place where it was made to run requests that outlive a crashing process.
 newDatabase :: Aff Database
 newDatabase = liftEffect (Database <<< { losesAnswers: false, outside: _ } <$> resumeHere)
 
@@ -264,7 +266,13 @@ updateFrom query t@(Table { uniques }) wanted f = change query t \a before ->
     changing = filter _.isWanted all'
     others row = filter (\other -> other.nth /= row.nth) all'
     takesPlace row = others row # any \other -> uniques # any \u -> u.same row.new other.old && not (u.same other.new other.old)
-    violations = nub (changing # mapMaybe \row -> broken t (map _.new (others row)) row.new)
+    first row = broken t (map _.old (others row)) row.new
+    after done row = broken t (map (\other -> if other.nth == done.nth then other.new else other.old) (others row)) row.new
+    violations = nub do
+      row <- changing
+      case first row of
+        Just violation -> [ violation ]
+        Nothing -> mapMaybe (after row) (filter (\other -> other.nth /= row.nth) changing)
   in
     if any takesPlace changing || length violations > 1 then Left "it depends on which row this update changes first, and SQLite doesn't promise an order"
     else Right case head violations of

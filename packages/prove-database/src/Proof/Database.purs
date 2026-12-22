@@ -32,7 +32,7 @@ import Data.Maybe (Maybe(..), isJust, maybe)
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Effect.Aff (Aff, attempt, generalBracket, makeAff, nonCanceler, throwError)
+import Effect.Aff (Aff, attempt, effectCanceler, generalBracket, makeAff, throwError)
 import Effect.Class (liftEffect)
 import Effect.Exception (Error, error)
 import Effect.Ref (Ref)
@@ -46,7 +46,8 @@ derive instance Eq Isolation
 
 -- | Transactions have a number, and so does each commit, counting up.
 newtype Database = Database
-  { commits :: Ref Int
+  { ids :: Ref Int
+  , commits :: Ref Int
   , tables :: Ref (Array Changes)
   , waiting :: Ref (Array Waiting)
   -- The serializable transactions that didn't fail: the last commit they see, and their own.
@@ -102,8 +103,9 @@ unique :: forall row a. Eq a => (row -> a) -> Unique row
 unique f = Unique \a b -> f a == f b
 
 newDatabase :: Aff Database
-newDatabase = liftEffect $ map Database $ { commits: _, tables: _, waiting: _, serial: _ }
+newDatabase = liftEffect $ map Database $ { ids: _, commits: _, tables: _, waiting: _, serial: _ }
   <$> Ref.new 0
+  <*> Ref.new 0
   <*> Ref.new []
   <*> Ref.new []
   <*> Ref.new Map.empty
@@ -167,11 +169,11 @@ at t n = maybe Map.empty _.rows <<< last <<< filter (\v -> v.commit <= n) <$> Re
 -- | statement fails, all others in the transaction do. If you catch that and go on to the
 -- | end, nothing is saved, and nothing says so.
 transaction :: forall a. Database -> Isolation -> (Transaction -> Aff a) -> Aff a
-transaction db isolation body = generalBracket (liftEffect begin) { killed: const over, failed: const over, completed: const over } \{ tx } ->
+transaction db@(Database d) isolation body = generalBracket (liftEffect begin) { killed: const over, failed: const over, completed: const over } \{ tx } ->
   body tx <* commit tx
   where
   begin = do
-    tx <- map Transaction $ { db, id: _, isolation, sees: _, doing: _, failed: _ } <$> newId <*> Ref.new Nothing <*> Ref.new "" <*> Ref.new false
+    tx <- map Transaction $ { db, id: _, isolation, sees: _, doing: _, failed: _ } <$> Ref.modify (_ + 1) d.ids <*> Ref.new Nothing <*> Ref.new "" <*> Ref.new false
     forget <- onCrash (end tx)
     pure { tx, forget }
   over { tx, forget } = liftEffect (forget *> end tx)
@@ -187,7 +189,7 @@ commit tx@(Transaction { db: Database db, id, failed }) = do
       tables <- Ref.read db.tables
       changes <- traverse (\t -> t.save id n) tables
       when (or changes) (Ref.write n db.commits)
-      Ref.modify_ (Map.update (Just <<< _ { commit = Just n }) id) db.serial
+      Ref.modify_ (Map.update (Just <<< _ { commit = Just (if or changes then n else n - 1) }) id) db.serial
 
 -- | Gives back its locks, and lets those go on that wait for them. What wasn't committed is
 -- | gone.
@@ -318,6 +320,10 @@ insertIfNew :: forall key row. Ord key => Transaction -> Table key row -> row ->
 insertIfNew tx t@(Table { key, uniques }) row = statement tx "insert if new into" t \sees ->
   inTheWay tx t Nothing uniques row >>= case _ of
     Just existing -> do
+      -- Postgres `ON CONFLICT DO NOTHING` does not take an `SIReadLock` on a conflicting row,
+      -- so it can allow write skew if another transaction later changes or deletes that row.
+      -- Keeping `exact = false` (via `const false`) permits that real Postgres outcome while
+      -- `scan = true` still explores serialization refusal via `missed`.
       liftEffect (reading tx t true (const false))
       unless existing.mine (unchangedSince tx t sees existing.key)
       pure false
@@ -410,8 +416,8 @@ waitFor (Transaction { db: Database db, id, doing }) on = do
     for_ (filter (\w -> victim == Just w.id) waiting) \w -> do
       Ref.modify_ (filter \other -> other.id /= w.id) db.waiting
       w.go (Left deadlock)
-    pure nonCanceler
+    pure $ effectCanceler do
+      current <- Ref.read db.waiting
+      when (any (\other -> other.id == id) current) (Ref.write (filter (\other -> other.id /= id) current) db.waiting)
   where
   deadlock = error "deadlock detected"
-
-foreign import newId :: Effect Int
