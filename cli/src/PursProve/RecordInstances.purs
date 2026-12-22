@@ -7,10 +7,15 @@ module PursProve.RecordInstances (made, named) where
 
 import Prelude
 
+import Data.Argonaut.Core (stringify)
+import Data.Argonaut.Decode (decodeJson)
+import Data.Argonaut.Decode.Parser (parseJson)
+import Data.Argonaut.Encode (encodeJson)
 import Data.Array (elem, foldr, mapWithIndex, zip, zipWith, (:))
 import Data.Array as Array
+import Data.Either (hush)
 import Data.Maybe (Maybe(..), fromMaybe)
-import Data.String (Pattern(..), joinWith, split, stripPrefix, stripSuffix)
+import Data.String (Pattern(..), stripPrefix)
 import Data.Tuple (Tuple(..))
 import PursProve.CoreFn (Binder(..), Expr(..), Literal(..), QName(..), abstract, apply', global, spine)
 import PursProve.Docs (Ty(..))
@@ -27,7 +32,7 @@ named e = fromMaybe e case spine e of
   use home fs = apply' (instanceFor home (map _.label fs)) (map _.dict fs)
 
 instanceFor :: String -> Array String -> Expr
-instanceFor home labels = global home ("record{" <> joinWith ", " labels <> "}")
+instanceFor home labels = global home ("record" <> stringify (encodeJson labels))
 
 fields :: Expr -> Maybe (Array { label :: String, dict :: Expr })
 fields e = case spine e of
@@ -44,12 +49,13 @@ fields e = case spine e of
 -- | The definition behind a name that `named` makes.
 made :: QName -> Maybe { type_ :: Ty, expr :: Expr }
 made (QName home name) = do
-  inner <- stripSuffix (Pattern "}") =<< stripPrefix (Pattern "record{") name
-  let labels = if inner == "" then [] else split (Pattern ", ") inner
+  raw <- stripPrefix (Pattern "record") name
+  labels :: Array String <- hush (decodeJson =<< parseJson raw)
   case home of
     "Data.Eq" -> Just (instance_ labels "Eq" [ Tuple "eq" (equal labels) ])
     "Data.Ord" -> Just (instance_ labels "Ord" [ Tuple "compare" (compared labels), Tuple "Eq0" (Abs "_" (apply' (instanceFor "Data.Eq" labels) (mapWithIndex (\i _ -> superclass i) labels))) ])
-    _ -> Just (instance_ labels "Show" [ Tuple "show" (shown labels) ])
+    "Data.Show" -> Just (instance_ labels "Show" [ Tuple "show" (shown labels) ])
+    _ -> Nothing
   where
   instance_ labels class_ members =
     let

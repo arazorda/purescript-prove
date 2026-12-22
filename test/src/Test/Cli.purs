@@ -6,14 +6,19 @@ import Prelude
 
 import Control.Parallel (parSequence_, parallel, sequential)
 import Control.Promise (Promise, toAffE)
+import Data.Argonaut.Core (stringify)
+import Data.Argonaut.Encode (encodeJson)
 import Data.Array (any, filter, index, length, mapMaybe)
+import Data.Either (Either(..))
 import Data.Foldable (for_)
 import Data.Maybe (isJust)
-import Data.String (Pattern(..), contains, split, stripPrefix)
+import Data.String (Pattern(..), contains, joinWith, split, stripPrefix)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
+import PursProve.Check (judge)
+import PursProve.CoreFn (QName(..), showQName)
 import PursProve.Run (run)
 import Test.Report (equal, holds, report, test)
 
@@ -23,6 +28,8 @@ main = report $ parSequence_
       { status, text } <- check "test-examples" [ "-p", "prove-examples" ]
       equal text 0 status
       holds ("orders that make no difference aren't left out:\n" <> text) (not (contains (Pattern "count too") text))
+      holds ("mutually recursive partial functions are both reported:\n" <> text)
+        (contains (Pattern "Retries.ping") text && contains (Pattern "Retries.pong") text)
       modules <- liftEffect (modulesIn "examples/src")
       wrong <- toAffE (falseIn ".purs-prove/test-examples" (map _.name modules))
       equal "false in JavaScript" [] wrong
@@ -34,6 +41,38 @@ main = report $ parSequence_
   , test "random runs are only taken when asked for" do
       { named, text } <- check "test-samples" [ "-p", "prove-bogus", "--states", "2000", "--orders", "2000", "--samples", "50", "Bogus.Large" ]
       equal text [ "Bogus.Large.counters", "Bogus.Large.crowd" ] (named "SAMPLED")
+  , test "Check.judge anchors axiom checks and only suppresses cascade errors after an earlier error" do
+      let
+        loc name = { path: "M.purs", pos: { line: 1, column: 1 }, name: QName "M" name }
+        thm = loc "t"
+        output = { lines: [ { text: "def bad", loc: loc "bad" }, { text: "theorem t", loc: thm } ], rejected: [], assumed: [] }
+        jsonLines = joinWith "\n" <<< map (stringify <<< encodeJson)
+        info line msg = { severity: "information", data: msg, pos: { line } }
+        err line msg = { severity: "error", data: msg, pos: { line } }
+        runJudge msgs = judge [ "header" ] [ thm ] output (jsonLines msgs)
+      -- Valid standard axiom messages (including wrapped multi-axiom output) prove the theorem.
+      case runJudge [ info 4 "'«PS-».M.t' depends on axioms: [propext,\n Classical.choice, Quot.sound]" ] of
+        Right r -> equal "standard axioms accepted" [ "M.t" ] (map showQName r.proved)
+        Left e -> holds ("unexpected error: " <> e) false
+      -- Unanchored / non-standard axiom text must not count as proved.
+      for_
+        [ "prefix '«PS-».M.t' does not depend on any axioms"
+        , "'«PS-».M.t' does not depend on any axioms (extra)"
+        , "'«PS-».M.t' depends on axioms: [propext, sorryAx]"
+        , "'«PS-».M.t' depends on axioms: []"
+        ]
+        \badMsg ->
+          case runJudge [ info 4 badMsg ] of
+            Right r -> equal ("rejected axiom line: " <> badMsg) [] (map showQName r.proved)
+            Left e -> holds ("unexpected error: " <> e) false
+      -- An "Unknown ... «PS-»" error with no earlier Lean error is surfaced, not hidden.
+      case runJudge [ err 3 "Unknown constant `«PS-».M.missing`" ] of
+        Right r -> equal "first unknown error surfaced" [ "Unknown constant `missing`" ] (map _.message r.failures)
+        Left e -> holds ("unexpected error: " <> e) false
+      -- An "Unknown ... «PS-»" error after an earlier Lean error is suppressed as a cascade.
+      case runJudge [ err 2 "missing cases", err 3 "Unknown constant `«PS-».M.bad`" ] of
+        Right r -> equal "cascade suppressed after earlier error" [ "missing cases", "depends on something that wasn't proved" ] (map _.message r.failures)
+        Left e -> holds ("unexpected error: " <> e) false
   , test "checks say the same after purs-backend-es" do
       parSequence_ $ [ { package: "examples", folder: "examples/src", limits: [] }, { package: "bogus", folder: "test/bogus/src", limits: [ "--states", "2000", "--orders", "2000" ] } ] <#> \{ package, folder, limits } -> do
         modules <- map _.name <<< filter _.checks <$> liftEffect (modulesIn folder)

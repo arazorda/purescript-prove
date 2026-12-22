@@ -18,3 +18,8 @@ birthday x = x { age = x.age + 1 }
 
 promote :: User -> User
 promote = rename "boss" >>> birthday
+
+type Special = { "a, b" :: Int, "a»b" :: Int, "a«b" :: Int, "a\nb" :: Int, "a}b" :: Int, "" :: Int }
+
+bumpSpecial :: Special -> Special
+bumpSpecial r = r { "a, b" = r."a, b" + 1, "a»b" = r."a»b" + 1, "a\nb" = r."a\nb" + 1 }

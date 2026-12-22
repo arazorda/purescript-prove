@@ -30,3 +30,4 @@ package:
   build:
     censorProjectWarnings:
       - UnusedDeclaration # Bogus.Private
+      - OverlappingPattern # Bogus.Lawless

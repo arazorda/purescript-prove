@@ -3,6 +3,7 @@ module Bogus.Lawless where
 
 import Prelude
 import Data.Array (reverse, sort)
+import Partial.Unsafe (unsafePartial)
 import Proof (Theorem, holds, qed, theorem, (===))
 
 data Odd = Odd
@@ -18,3 +19,11 @@ oddReflexive a = theorem (holds (a == a)) qed
 
 sortedTheSame :: forall a. Ord a => Array a -> Theorem
 sortedTheSame xs = theorem (sort (reverse xs) === sort xs) qed
+
+badBool :: Boolean -> Int
+badBool b = unsafePartial case b of
+  true -> 1
+  true -> 2
+
+badBoolFalse :: Theorem
+badBoolFalse = theorem (badBool false === 2) qed

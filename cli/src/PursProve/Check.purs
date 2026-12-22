@@ -6,7 +6,7 @@ import Prelude
 
 import Data.Argonaut.Decode (decodeJson, printJsonDecodeError)
 import Data.Argonaut.Decode.Parser (parseJson)
-import Data.Array (concatMap, elem, filter, find, index, length, mapMaybe, mapWithIndex, nubByEq, nubEq, null, partition)
+import Data.Array (any, concatMap, elem, filter, find, index, length, mapMaybe, mapWithIndex, nubByEq, nubEq, null, partition)
 import Data.Either (Either(..))
 import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
 import Data.String (Pattern(..), Replacement(..), contains, joinWith, replaceAll, split, stripPrefix)
@@ -50,8 +50,9 @@ judge header theorems output stdout = case traverse (decodeJson <=< parseJson) (
       locOf m = _.loc <$> index output.lines (m.pos.line - before - 1)
       isSound i = maybe false (standardAxioms <<< _.data) (find (\m -> m.pos.line == before + length output.lines + 1 + i && m.severity == "information") messages)
       { yes, no } = partition _.sound (mapWithIndex (\i loc -> { loc, sound: isSound i }) (accepted theorems output))
+      rawErrors = filter (\m -> m.severity == "error") messages
       -- A definition that Lean refuses is unknown wherever it is used.
-      errors = filter (\m -> m.severity == "error" && not (contains (Pattern "Unknown") m.data && contains (Pattern "«PS-»") m.data)) messages
+      errors = filter (\m -> not (contains (Pattern "Unknown") m.data && contains (Pattern "«PS-»") m.data && any (\e -> e.pos.line < m.pos.line) rawErrors)) rawErrors
       located = nubByEq (\a b -> a.loc == b.loc) (mapMaybe (\m -> locOf m <#> { loc: _, message: explain m.data }) errors)
       stray = filter (isNothing <<< locOf) errors
       failures = output.rejected <> located
@@ -66,7 +67,7 @@ judge header theorems output stdout = case traverse (decodeJson <=< parseJson) (
       else Left ("Lean rejected the translation. This is a bug in purs-prove:\n" <> joinWith "\n" (map _.data stray))
 
 standardAxioms :: String -> Boolean
-standardAxioms = isJust <<< match (unsafeRegex "does not depend on any axioms|depends on axioms: \\[(?:(?:propext|Quot\\.sound|Classical\\.choice)(?:,\\s*)?)+\\]" noFlags)
+standardAxioms = isJust <<< match (unsafeRegex "^'[^\\n]+' (?:does not depend on any axioms|depends on axioms: \\[(?:propext|Quot\\.sound|Classical\\.choice)(?:,\\s*(?:propext|Quot\\.sound|Classical\\.choice))*\\])$" noFlags)
 
 -- | Lean's words for the failures that come from recursion, and plain names in goals.
 explain :: String -> String

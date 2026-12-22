@@ -11,7 +11,7 @@ import Effect.Console (log)
 import Effect.Exception (Error, error)
 import Effect.Exception as Exception
 import Proof (Theorem, implies, holds, qed, theorem, (===))
-import Retries (logged, poll, positive, retry, successes, withDefault)
+import Retries (logged, ping, poll, positive, retry, successes, withDefault)
 
 oneRetry :: forall a. Aff a -> Theorem
 oneRetry action = theorem
@@ -41,6 +41,9 @@ thrownIsCaught s = theorem (Exception.try (Exception.throw s :: Effect Int) === 
 
 pollRepeats :: Aff Unit -> Theorem
 pollRepeats action = theorem (poll action === (action *> delay (Milliseconds 1000.0) *> poll action)) qed
+
+pingUnfolds :: Aff Unit -> Theorem
+pingUnfolds action = theorem (ping action === (action *> delay (Milliseconds 1000.0) *> ping action)) qed
 
 failsAtOnce :: Error -> Theorem
 failsAtOnce e = theorem (successes (throwError e) === pure 0) qed

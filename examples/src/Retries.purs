@@ -50,3 +50,14 @@ poll action = do
   action
   delay (Milliseconds 1000.0)
   poll action
+
+-- | Two functions that call each other until the action fails.
+ping :: Aff Unit -> Aff Unit
+ping action = do
+  action
+  pong action
+
+pong :: Aff Unit -> Aff Unit
+pong action = do
+  delay (Milliseconds 1000.0)
+  ping action

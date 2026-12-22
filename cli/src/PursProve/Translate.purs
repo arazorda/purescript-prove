@@ -25,7 +25,7 @@ import Data.Tuple (Tuple(..), fst)
 import PursProve.CoreFn (Expr(..), Group, Literal(..), Module, Pos, QName(..), abstract, apply', beta, global, globals, noPos, rewrite, showQName, spine)
 import PursProve.Docs (Docs, Ty(..))
 import PursProve.Elaborate (Definition, closeRows, elaborate)
-import PursProve.Env (Env, Loaded, classFields, closure, dataDecl, fn, foralls, instanceDecl, isModel, isTransparent, mkEnv, normalType, splitArrows, splitForalls, substType, typeGroup, typeOf, typeSpine)
+import PursProve.Env (Env, Loaded, classFields, closure, dataDecl, fn, foralls, instanceDecl, isModel, isTransparent, mkEnv, normalType, splitArrows, splitForalls, substType, typeGroup, typeNames, typeOf, typeSpine)
 import PursProve.Measure (Measure(..), Param, isStructural, measures)
 import PursProve.RecordInstances as RecordInstances
 import PursProve.Tidy (tidy)
@@ -164,6 +164,9 @@ declareTypes env group = do
       inner <- for (concatMap _.args decl.ctors) (written <<< typeText env <<< normalType env)
       emitAt env name [ "abbrev " <> globalName name <> parameters decl.params (paramKinds decl) <> " := " <> joinWith "" inner ]
     _ -> do
+      let groupSet = Set.fromFoldable group
+      when (any (\{ decl } -> any (\c -> any (reachesUnderFn env groupSet <<< normalType env) c.args) decl.ctors) types)
+        (throwError "a recursive type that contains itself inside a function isn't supported, because it can be used to loop forever")
       lines <- for types \{ name, decl } -> do
         -- Lean wants types that are declared together to share their parameters.
         let shared = mapWithIndex (\i _ -> "t" <> show i) decl.params
@@ -178,6 +181,36 @@ declareTypes env group = do
         ([ "ps_nonempty " <> globalName name ] <> if all (null <<< _.args) decl.ctors then [ "attribute [grind cases] " <> globalName name ] else [])
   where
   hidden (QName home name) = QName home (name <> "$Foreign")
+
+-- | Whether a constructor argument mentions any type in `group` inside a function,
+-- | including through another data type or newtype. In strict PureScript such a type can
+-- | be inhabited by a circular thunk, so Lean can't treat it as well-founded.
+reachesUnderFn :: Env -> Set.Set QName -> Ty -> Boolean
+reachesUnderFn env groupSet = go Set.empty false
+  where
+  go visited underFn t = case t of
+    TForAll _ inner -> go visited underFn inner
+    TConstrained c inner -> any (go visited true) c.args || go visited true inner
+    TRowCons _ field rest -> go visited underFn field || go visited underFn rest
+    _ -> case typeSpine t of
+      { head: TCon (QName "Prim" "Function"), args } -> any (go visited true) args
+      { head: TCon name, args }
+        | name == QName "Effect" "Effect" || name == QName "Effect.Aff" "Aff" -> any (go visited true) args
+        | underFn && Set.member name groupSet -> true
+        | not (Set.member name groupSet)
+        , not (Set.member name visited)
+        , Just decl <- dataDecl env name
+        , not (null decl.ctors)
+        , length args >= length decl.params
+        , any (\a -> any (\n -> Set.member n groupSet) (typeNames a)) args ->
+            let
+              subst = Map.fromFoldable (zip decl.params args)
+              restArgs = Array.drop (length decl.params) args
+              body = any (\c -> any (\arg -> go (Set.insert name visited) underFn (normalType env (substType subst arg))) c.args) decl.ctors
+            in
+              body || any (go visited underFn) restArgs
+        | otherwise -> any (go visited underFn) args
+      { head, args } -> (if head == t then false else go visited underFn head) || any (go visited underFn) args
 
 -- | Wraps declarations that refer to each other.
 mutually :: Array (Array Line) -> Array Line
@@ -279,8 +312,9 @@ declareCycle path recursive definitions = do
     ended texts = mutually (zipWith (\lines text -> lines <> map (\line -> line { text = text }) (Array.take 1 lines)) (map _.lines parts) texts)
     guessed = mapWithIndex (\i _ -> ended (mapMaybe (\es -> Array.index es (min i (length es - 1))) endings)) (fromMaybe [] (Array.last (Array.sortWith length endings)))
     -- Lean only allows this where it can't lead to a contradiction.
-    partial = if any _.isTheorem parts then [] else [ ended (map (const "partial_fixpoint") parts) <> note "run_cmd Lean.logInfo \"ps_partial\"" ]
+    partial = if any _.isTheorem parts then [] else [ ended (map (const "partial_fixpoint") parts) <> each "run_cmd Lean.logInfo \"ps_partial\"" ]
     note text = concatMap (map (_ { text = text }) <<< Array.take 1 <<< _.lines) (Array.take 1 parts)
+    each text = concatMap (map (_ { text = text }) <<< Array.take 1 <<< _.lines) parts
     own = mutually (map _.lines parts)
   emit
     if recursive then note "ps_first" <> concatMap (note "ps_or" <> _) (guessed <> [ own ] <> partial) <> note "ps_end"

@@ -9,12 +9,14 @@ import Control.Monad.Writer.Class (tell)
 import Data.Array (any, concat, concatMap, elem, filter, length, mapWithIndex, null, replicate, snoc, uncons, zipWith, (:))
 import Data.Array as Array
 import Data.Enum (fromEnum)
+import Data.Foldable (foldMap)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
 import Data.Number.Format (toString)
 import Data.String (Pattern(..), Replacement(..), joinWith, stripSuffix)
 import Data.String as String
 import Data.String.CodeUnits (toCharArray)
+import Data.String.CodeUnits as CodeUnits
 import Data.Traversable (for, traverse)
 import Data.Tuple (Tuple(..), fst, snd)
 import PursProve.CoreFn (Alt, Binder(..), Expr(..), Literal(..), Pos, QName(..), binders, exprPos, noPos, freeLocals, showQName, spine, substitute)
@@ -37,9 +39,23 @@ need = tell <<< pure
 
 -- Names
 
--- | Quoted names can't clash with Lean's keywords. PureScript names never contain `»`.
+-- | Quoted names can't clash with Lean's keywords. Escapes characters that can break Lean
+-- | identifiers or span lines so any record label or synthetic name encodes injectively.
 quote :: String -> String
-quote name = "«" <> name <> "»"
+quote name = "«" <> escape name <> "»"
+
+escape :: String -> String
+escape "" = "%"
+escape name = foldMap char (toCharArray name)
+  where
+  char c =
+    let
+      n = fromEnum c
+    in
+      if c == '%' || c == '«' || c == '»' || n < 32 || (n >= 127 && n <= 159) || n == 0x2028 || n == 0x2029 then
+        "%" <> show n <> ";"
+      else
+        CodeUnits.singleton c
 
 -- | Every translated name starts with this one, which no PureScript name can hide. Lean's
 -- | own start with `_root_`, because a PureScript module can define another `List`.
@@ -59,7 +75,18 @@ recordName :: Array String -> String
 recordName labels = root <> quote (braces labels)
 
 braces :: Array String -> String
-braces labels = "{" <> joinWith ", " labels <> "}"
+braces labels = "{" <> joinWith ", " (map escapeLabel labels) <> "}"
+  where
+  escapeLabel "" = "%"
+  escapeLabel label = foldMap char (toCharArray label)
+  char c =
+    let
+      n = fromEnum c
+    in
+      if c == '%' || c == ',' || c == '{' || c == '}' then
+        "%" <> show n <> ";"
+      else
+        CodeUnits.singleton c
 
 -- | Types and values share one namespace in Lean, so `a` the type becomes `A`.
 typeVar :: String -> String
@@ -219,8 +246,9 @@ literal ctx = case _ of
 -- | see all cases covered.
 caseOf :: Context -> Array Expr -> Array Alt -> W String
 caseOf ctx scrutinees alts = case scrutinees, alts of
-  [ s ], [ { binders: [ LitBinder (BoolLit true) ], bodies: [ { guard: Nothing, expr: yes } ] }, { bodies: [ { guard: Nothing, expr: no } ] } ] ->
-    conditional <$> expression ctx s <*> expression ctx yes <*> expression ctx no
+  [ s ], [ { binders: [ LitBinder (BoolLit true) ], bodies: [ { guard: Nothing, expr: yes } ] }, { binders: [ b ], bodies: [ { guard: Nothing, expr: no } ] } ]
+    | b == LitBinder (BoolLit false) || b == NullBinder ->
+        conditional <$> expression ctx s <*> expression ctx yes <*> expression ctx no
   [], _ -> case uncons alts of
     Just { head: { bodies }, tail } -> guarded bodies (\_ -> caseOf ctx [] tail)
     Nothing -> uncovered

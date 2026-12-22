@@ -2,7 +2,7 @@
 module Bogus.SelfReference where
 
 import Prelude
-import Proof (Theorem, qed, theorem, (===))
+import Proof (Theorem, by, qed, theorem, (===))
 
 newtype Self = Self (Self -> Int)
 
@@ -14,3 +14,9 @@ endless = apply' (Self (\self -> apply' self + 1))
 
 endlessIsFive :: Theorem
 endlessIsFive = theorem (endless === 5) qed
+
+data Bad = Bad (Unit -> Bad)
+
+fromBad :: Bad -> Theorem
+fromBad b = theorem (false === true) case b of
+  Bad f -> by [ fromBad (f unit) ]

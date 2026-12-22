@@ -2,8 +2,8 @@
 module Bogus.Numbers where
 
 import Prelude
-import Data.Int (toNumber)
-import Data.Maybe (Maybe(..))
+import Data.Int (fromNumber, rem, toNumber)
+import Data.Maybe (Maybe(..), fromMaybe)
 import Proof (Theorem, holds, qed, theorem, (===), (==>))
 
 sameZero :: Number -> Number -> Theorem
@@ -19,6 +19,18 @@ negated = theorem (1.0 / negate 0.0 === 1.0 / 0.0) qed
 -- | `0 / -5` is the zero whose reciprocal is negative.
 oneZero :: Int -> Theorem
 oneZero n = theorem (1.0 / toNumber (0 / n) === 1.0 / 0.0) qed
+
+divNegZero :: Theorem
+divNegZero = theorem (1.0 / toNumber (0 / (-5)) === 1.0 / toNumber 0) qed
+
+divNegZeroGt :: Theorem
+divNegZeroGt = theorem ((1.0 / toNumber (0 / (-5)) > 0.0) === (1.0 / toNumber 0 > 0.0)) qed
+
+remNegZero :: Theorem
+remNegZero = theorem (1.0 / toNumber (rem (-5) 5) === 1.0 / toNumber 0) qed
+
+fromNegZero :: Theorem
+fromNegZero = theorem (1.0 / toNumber (fromMaybe 1 (fromNumber (0.0 * (-1.0)))) === 1.0 / toNumber 0) qed
 
 isZero :: Maybe Number -> Boolean
 isZero = case _ of

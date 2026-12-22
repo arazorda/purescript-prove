@@ -1,7 +1,7 @@
 -- What PureScript's libraries do in JavaScript, written in Lean, and the tactics that
 -- proofs are made of. A definition here stands in for the PureScript one of that name.
 --
--- All of it is trusted, except what it says as a theorem, so `cli/test/models.mjs`
+-- All of it is trusted, except what it says as a theorem, so `test/models.js`
 -- compares it with the JavaScript.
 import Lean.Elab.App
 import Lean.Elab.Command
@@ -54,6 +54,7 @@ open Data.Maybe.Maybe Data.Ordering.Ordering
 -- which it doesn't wrap.
 opaque js.mulRounded : Int32 → Int32 → Int32
 opaque js.divOverflow : Int32
+opaque js.divNegZero : Int32 → Int32 → Int32
 @[inline] def Data.Semiring.intAdd (x y : Int32) := x + y
 @[simp, grind =] def Data.Semiring.intMul (x y : Int32) : Int32 :=
   if -9007199254740992 ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt ≤ 9007199254740992 then x * y else js.mulRounded x y
@@ -63,7 +64,9 @@ opaque js.divOverflow : Int32
 @[inline] def Data.Ring.numSub (x y : Float) := x - y
 @[simp, grind =] def Data.EuclideanRing.intDegree (x : Int32) : Int32 := Int32.ofInt (min x.toInt.natAbs 2147483647)
 @[simp, grind =] def Data.EuclideanRing.intDiv (x y : Int32) : Int32 :=
-  if x = Int32.minValue ∧ y = -1 then js.divOverflow else Int32.ofInt (x.toInt / y.toInt)
+  if x = Int32.minValue ∧ y = -1 then js.divOverflow
+  else if y < 0 ∧ x.toInt / y.toInt = 0 then js.divNegZero x y
+  else Int32.ofInt (x.toInt / y.toInt)
 @[simp, grind =] def Data.EuclideanRing.intMod (x y : Int32) : Int32 := if y = 0 then 0 else Int32.ofInt (x.toInt % y.toInt)
 @[inline] def Data.EuclideanRing.numDiv (x y : Float) := x / y
 @[inline] def Data.Bounded.topInt : Int32 := 2147483647
@@ -72,7 +75,11 @@ opaque js.divOverflow : Int32
 @[inline] def Data.Bounded.bottomChar : UInt16 := 0
 @[simp, grind =] def Data.Int.quot (x y : Int32) : Int32 := Int32.ofInt (x.toInt.tdiv y.toInt)
 opaque js.remZero : Int32 → Int32
-@[simp, grind =] def Data.Int.rem (x y : Int32) : Int32 := if y = 0 then js.remZero x else Int32.ofInt (x.toInt.tmod y.toInt)
+opaque js.remNegZero : Int32 → Int32 → Int32
+@[simp, grind =] def Data.Int.rem (x y : Int32) : Int32 :=
+  if y = 0 then js.remZero x
+  else if x < 0 ∧ x.toInt.tmod y.toInt = 0 then js.remNegZero x y
+  else Int32.ofInt (x.toInt.tmod y.toInt)
 @[inline] def Data.Int.Bits.and (x y : Int32) := x &&& y
 @[inline] def Data.Int.Bits.or (x y : Int32) := x ||| y
 @[inline] def Data.Int.Bits.xor (x y : Int32) := x ^^^ y
@@ -84,7 +91,10 @@ opaque js.zeroOf : Int32 → { x : Float // (x == 0.0) = true } := fun _ => ⟨0
 @[simp, grind =] def Data.Int.toNumber (n : Int32) : Float := if n = 0 then (js.zeroOf n).val else n.toFloat
 @[simp, grind =] theorem js.zeroOf_eq (n : Int32) : ((js.zeroOf n).val == 0.0) = true := (js.zeroOf n).property
 @[simp, grind =] theorem js.zeroOf_eq' (n : Int32) : ((js.zeroOf n).val == 0) = true := (js.zeroOf n).property
-@[simp, grind =] def Data.Int.fromNumber (x : Float) : Data.Maybe.Maybe Int32 := if x.toInt32.toFloat == x then Just x.toInt32 else Nothing
+opaque js.fromNegZero : Int32
+@[simp, grind =] def Data.Int.fromNumber (x : Float) : Data.Maybe.Maybe Int32 :=
+  if x.toBits == (-0.0 : Float).toBits then Just js.fromNegZero
+  else if x.toInt32.toFloat == x then Just x.toInt32 else Nothing
 @[inline] def Data.Number.nan : Float := 0.0 / 0.0
 @[inline] def Data.Number.infinity : Float := 1.0 / 0.0
 @[inline] def Data.Number.isNaN (x : Float) := !(x == x)
@@ -127,8 +137,8 @@ theorem js.ediv_toInt (x y : Int32) (h : ¬(x = Int32.minValue ∧ y = -1)) : (I
     · have := Int.natAbs_ediv_le_natAbs x.toInt y.toInt
       omega
   exact Int32.toInt_ofInt_of_le (by simpa using key.1) (by simpa using key.2)
-theorem js.div_toInt (x y : Int32) (h : ¬(x = Int32.minValue ∧ y = -1)) : (Data.EuclideanRing.intDiv x y).toInt = x.toInt / y.toInt := by
-  rw [Data.EuclideanRing.intDiv, if_neg h]; exact js.ediv_toInt x y h
+theorem js.div_toInt (x y : Int32) (h : ¬(x = Int32.minValue ∧ y = -1)) (h0 : ¬(y < 0 ∧ x.toInt / y.toInt = 0)) : (Data.EuclideanRing.intDiv x y).toInt = x.toInt / y.toInt := by
+  rw [Data.EuclideanRing.intDiv, if_neg h, if_neg h0]; exact js.ediv_toInt x y h
 theorem js.mod_toInt (x y : Int32) (h : y ≠ 0) : (Data.EuclideanRing.intMod x y).toInt = x.toInt % y.toInt := by
   have h3 := Int32.le_toInt y
   have h4 := Int32.toInt_lt y

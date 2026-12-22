@@ -8,6 +8,8 @@ import Prelude
 import Control.Monad.Except (ExceptT, runExceptT, throwError)
 import Control.Monad.State (State, runState)
 import Control.Monad.State.Class (modify_)
+import Data.Argonaut.Core (stringify)
+import Data.Argonaut.Encode (encodeJson)
 import Data.Array (all, any, concatMap, filter, foldl, foldr, null, (\\))
 import Data.Array as Array
 import Data.Either (Either(..))
@@ -85,7 +87,7 @@ copyFor env { function: function@(QName home short), at } = do
       closed (Tuple v ls) = Tuple v (foldr (\l -> TRowCons l (TVar (v <> "." <> l))) TRowEmpty ls)
     Right
       { of_: function
-      , name: QName home (short <> "{" <> joinWith ";" (map (\(Tuple v ls) -> v <> ":" <> joinWith "," ls) rows) <> "}")
+      , name: QName home (short <> "{" <> joinWith ";" (map (\(Tuple v ls) -> v <> ":" <> stringify (encodeJson ls)) rows) <> "}")
       , type_: foralls ((vars \\ map fst rows) <> concatMap (\(Tuple v ls) -> map (\l -> v <> "." <> l) ls) rows)
           (substType (Map.fromFoldable (map closed rows)) body)
       }
