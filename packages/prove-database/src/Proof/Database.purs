@@ -388,9 +388,17 @@ statement tx@(Transaction { db: Database db, id, isolation, sees, doing, failed,
   writesBefore <- liftEffect (ownIn id t.writes)
   depth <- liftEffect (Ref.read savepoints)
   let
+    forget = do
+      Ref.modify_ (changeOwn id readsBefore (const Nothing)) t.reads
+      Ref.modify_ (changeOwn id writesBefore (const Nothing)) t.writes
     failWith e = do
       instead <- refused tx
+      -- Postgres doesn't keep the conflict that it refuses a statement for, so after a savepoint
+      -- the rest can still be saved. If what is wrong with the statement itself comes first, what
+      -- it has read still counts.
+      forgets <- if instead && depth > 0 then choose "refused before it could fail by itself" [ true, false ] else pure false
       liftEffect do
+        when forgets forget
         Ref.write true failed
         when (depth == 0) (end tx)
       throwError (if instead then notSerializable else e)
@@ -401,8 +409,7 @@ statement tx@(Transaction { db: Database db, id, isolation, sees, doing, failed,
         if conflict then do
           liftEffect do
             Ref.write true failed
-            Ref.modify_ (changeOwn id readsBefore (const Nothing)) t.reads
-            Ref.modify_ (changeOwn id writesBefore (const Nothing)) t.writes
+            forget
           throwError notSerializable
         else pure a
       else pure a

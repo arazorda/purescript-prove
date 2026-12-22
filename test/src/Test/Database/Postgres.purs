@@ -1,5 +1,5 @@
 -- | Runs transactions in every order in a Postgres of its own.
-module Test.Database.Postgres (endsIn, installed, withServer) where
+module Test.Database.Postgres (Tables(..), endsIn, installed, withServer) where
 
 import Prelude
 
@@ -43,32 +43,42 @@ query client text = toAffE (queryImpl client text)
 withServer :: forall a. (String -> Aff a) -> Aff a
 withServer use = bracket (toAffE startServer) (\{ stop } -> toAffE stop) (use <<< _.folder)
 
+-- | A serializable transaction gets in the way of more others than it has to, as Postgres
+-- | locks all of a small table when it looks for something. With an index and many rows in
+-- | between, that is close to only what it looks for.
+data Tables = Small | Indexed
+
+derive instance Eq Tables
+
 -- | How each of the cases can end, several at a time.
-endsIn :: String -> Array Case -> Aff (Array (Set String))
-endsIn folder cases = do
+endsIn :: Tables -> String -> Array Case -> Aff (Array (Set String))
+endsIn tables folder cases = do
   todo <- liftEffect (Ref.new (mapWithIndex Tuple cases))
   ends <- liftEffect (Ref.new Map.empty)
-  0 .. 3 # parTraverse_ \nth -> bracket (parTraverse (const open) (0 .. 3)) (parTraverse_ (toAffE <<< close)) \clients -> work (t nth) clients todo ends
+  0 .. 3 # parTraverse_ \nth -> bracket (parTraverse (const open) (0 .. 3)) (parTraverse_ (toAffE <<< close)) \clients -> work tables (t nth) clients todo ends
   fromFoldable <<< Map.values <$> liftEffect (Ref.read ends)
   where
   t nth = "t" <> show nth
-  open = toAffE (connect folder)
+  open = do
+    client <- toAffE (connect folder)
+    when (tables == Indexed) (void (query client "set enable_seqscan = off; set enable_bitmapscan = off"))
+    pure client
 
-work :: String -> Array Client -> Ref (Array (Tuple Int Case)) -> Ref (Map Int (Set String)) -> Aff Unit
-work t clients todo ends = do
+work :: Tables -> String -> Array Client -> Ref (Array (Tuple Int Case)) -> Ref (Map Int (Set String)) -> Aff Unit
+work tables t clients todo ends = do
   next <- liftEffect (Ref.modify' (\cases -> { state: drop 1 cases, value: head cases }) todo)
   case next of
     Nothing -> pure unit
     Just (Tuple nth c) -> do
       found <- everyOrder Set.empty [ [] ]
       liftEffect (Ref.modify_ (Map.insert nth found) ends)
-      work t clients todo ends
+      work tables t clients todo ends
       where
       -- Each starts with other choices.
       everyOrder found starts = case head starts of
         Nothing -> pure found
         Just given -> do
-          { choices, end } <- oneOrder t (at clients 0) (drop 1 clients) c given
+          { choices, end } <- oneOrder tables t (at clients 0) (drop 1 clients) c given
           let
             others = do
               Tuple nth' { count } <- drop (length given) (mapWithIndex Tuple choices)
@@ -97,18 +107,24 @@ isSameSavepoint = case _ of
   _ -> false
 
 -- | Statements go one after another, where one that has to wait lets others go first.
-oneOrder :: String -> Client -> Array Client -> Case -> Array Int -> Aff { choices :: Array { taken :: Int, count :: Int }, end :: String }
-oneOrder t main clients c given = do
-  _ <- query main $ "drop table if exists " <> t <> "; create table " <> t <> " (id int primary key, n int" <> (if c.unique then " unique" else "") <> "); insert into " <> t <> " values " <> joinWith ", " (map values start)
+oneOrder :: Tables -> String -> Client -> Array Client -> Case -> Array Int -> Aff { choices :: Array { taken :: Int, count :: Int }, end :: String }
+oneOrder tables t main clients c given = do
+  _ <- query main $ "drop table if exists " <> t <> "; create table " <> t <> " (id " <> number <> " primary key, n " <> number <> (if c.unique then " unique" else "") <> "); insert into " <> t <> " values " <> joinWith ", " (map values start) <> others
   sessions <- for (zip clients c.programs) \(Tuple client program) -> do
     { rows } <- query client "select pg_backend_pid()"
     _ <- query client ("begin isolation level " <> level c.isolation)
     liftEffect ({ client, pid: joinWith "" (join rows), todo: _, log: _, sublog: _, state: _ } <$> Ref.new (compile program) <*> Ref.new "" <*> Ref.new "" <*> Ref.new Free)
   choices <- go sessions []
   logs <- liftEffect (traverse (Ref.read <<< _.log) sessions)
-  { rows } <- query main ("select id, n from " <> t)
+  { rows } <- query main ("select id, n from " <> t <> " where id = trunc(id)")
   pure { choices, end: joinWith " | " logs <> " => " <> shownRows rows }
   where
+  number = if tables == Indexed then "numeric" else "int"
+  -- What nobody looks for, so that each number has pages of its own.
+  others = case tables of
+    Small -> ""
+    Indexed -> "; insert into " <> t <> " select k + j / 1000.0, k + j / 1000.0 from generate_series(0, 6) k, generate_series(1, 900) j; create index on " <> t <> " (n); analyze " <> t
+
   go :: Array Session -> Array { taken :: Int, count :: Int } -> Aff (Array { taken :: Int, count :: Int })
   go sessions choices = do
     free <- having Free sessions

@@ -90,6 +90,59 @@ regressionCases =
         , [ Select 4, UpdateById 1 { n: 4 } ]
         ]
     }
+  -- What Postgres refuses in a savepoint doesn't count afterwards, whatever else is wrong with it.
+  , { isolation: Serializable
+    , unique: false
+    , programs:
+        [ [ InsertIfNew { id: 5, n: 2 }, Savepoint [ UpdateById 1 { n: 2 }, Insert { id: 1, n: 2 } ] ]
+        , [ Delete 2, Delete 1, SelectForUpdateSkipLocked 3 ]
+        ]
+    }
+  , { isolation: Serializable
+    , unique: false
+    , programs:
+        [ [ Savepoint [ SelectForUpdate 2, Insert { id: 2, n: 2 } ] ]
+        , [ Update 3 { n: 2 }, SelectForUpdateSkipLocked 2 ]
+        , [ Select 3, InsertIfNew { id: 3, n: 3 } ]
+        ]
+    }
+  , { isolation: Serializable
+    , unique: false
+    , programs:
+        [ [ SelectForUpdate 2, Delete 2 ]
+        , [ Upsert { id: 2, n: 4 } 3, Savepoint [ SelectForUpdateSkipLocked 2 ] ]
+        , [ SelectForUpdateSkipLocked 3 ]
+        ]
+    }
+  , { isolation: Serializable
+    , unique: false
+    , programs:
+        [ [ Savepoint [ SelectForUpdateSkipLocked 2, Insert { id: 3, n: 1 } ], Select 3 ]
+        , [ SelectForUpdateSkipLocked 3, Savepoint [ InsertIfNew { id: 4, n: 2 } ], Savepoint [ SelectForUpdate 1, Upsert { id: 4, n: 2 } 1 ] ]
+        ]
+    }
+  , { isolation: Serializable
+    , unique: false
+    , programs:
+        [ [ Update 3 { n: 2 }, Savepoint [ Delete 2 ] ]
+        , [ UpdateById 2 { n: 4 }, SelectForUpdateNoWait 3 ]
+        ]
+    }
+  -- Both can only be saved if the table has an index.
+  , { isolation: Serializable
+    , unique: false
+    , programs:
+        [ [ Upsert { id: 5, n: 4 } 1, SelectForUpdateSkipLocked 1 ]
+        , [ UpdateById 3 { n: 1 }, SelectForUpdateSkipLocked 1 ]
+        ]
+    }
+  , { isolation: Serializable
+    , unique: false
+    , programs:
+        [ [ SelectForUpdateSkipLocked 3, Savepoint [ Insert { id: 5, n: 4 }, Update 2 { n: 1 } ], Savepoint [ Delete 1 ] ]
+        , [ Update 3 { n: 2 }, SelectForUpdateSkipLocked 3 ]
+        ]
+    }
   ]
 
 -- | The same ones each time, unless RUNS or SEED say something else.
