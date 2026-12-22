@@ -1,5 +1,6 @@
 // Has `purs-backend-es` make what checks need, from what `purs` made of it.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -33,21 +34,51 @@ export const build = async (output, checks, args) => {
     if (modules.has(name) || !existsSync(file)) return;
     const text = readFileSync(file, "utf8");
     const { decls, imports, modulePath } = JSON.parse(text);
+    const resolved = resolve(modulePath);
     const values = new Map(decls.flatMap((d) => d.binds ?? [d]).map((d) => [d.identifier, d.expression]));
-    modules.set(name, { text: text.replace(/"modulePath":"(?:[^"\\]|\\.)*"/, () => `"modulePath":${JSON.stringify(resolve(modulePath))}`), values });
+    modules.set(name, {
+      text: text.replace(/"modulePath":"(?:[^"\\]|\\.)*"/, () => `"modulePath":${JSON.stringify(resolved)}`),
+      foreign: resolved.replace(/\.purs$/, ".js"),
+      values,
+    });
     for (const { moduleName } of imports) load(nameOf(moduleName));
   };
   for (const { module } of checks) load(module);
 
-  const [from, to] = ["corefn", "es"].map((name) => join(output, ".prove", name));
-  // What is left from before could take the place of what is missing.
-  for (const folder of [from, to]) rmSync(folder, { recursive: true, force: true });
-  for (const [name, { text }] of modules) {
-    mkdirSync(join(from, name), { recursive: true });
-    writeFileSync(join(from, name, "corefn.json"), text);
-  }
   const { stdout, stderr } = await run("--version");
-  await run("build", "--corefn-dir", from, "--output-dir", to, ...args);
+  const version = (stdout + stderr).trim();
+
+  const hash = createHash("sha256");
+  const feed = (value) => hash.update(String(Buffer.byteLength(value))).update(":").update(value).update("\0");
+  feed(version);
+  feed(JSON.stringify(args));
+  for (let i = 0; i < args.length; i++) {
+    const file = args[i] === "--directives" ? args[i + 1] : args[i].startsWith("--directives=") ? args[i].slice("--directives=".length) : undefined;
+    if (file && existsSync(file)) {
+      feed(file);
+      feed(readFileSync(file));
+    }
+  }
+  for (const name of [...modules.keys()].sort()) {
+    const { text, foreign } = modules.get(name);
+    feed(name);
+    feed(text);
+    if (existsSync(foreign)) feed(readFileSync(foreign));
+  }
+  const key = hash.digest("hex");
+
+  const [from, to] = ["corefn", "es"].map((name) => join(output, ".prove", name));
+  const stamp = join(to, ".stamp");
+  if (!(isFromBackend(to) && existsSync(stamp) && readFileSync(stamp, "utf8") === key)) {
+    // What is left from before could take the place of what is missing.
+    for (const folder of [from, to]) rmSync(folder, { recursive: true, force: true });
+    for (const [name, { text }] of modules) {
+      mkdirSync(join(from, name), { recursive: true });
+      writeFileSync(join(from, name, "corefn.json"), text);
+    }
+    await run("build", "--corefn-dir", from, "--output-dir", to, ...args);
+    if (isFromBackend(to)) writeFileSync(stamp, key);
+  }
 
   // `ST` doesn't last longer than a step, except through this. Nothing is left of it afterwards.
   const lasts = ({ module, name }) => {
@@ -68,7 +99,6 @@ export const build = async (output, checks, args) => {
     }
     return false;
   };
-  const version = (stdout + stderr).trim();
   const always = versions.includes(version) ? [] : [`\`purs-backend-es\` ${version}, which may do something that this doesn't know`];
   return { folder: to, unknown: checks.map((check) => [...always, ...(lasts(check) ? ["`toEffect` for `ST`"] : [])]) };
 };

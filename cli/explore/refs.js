@@ -14,16 +14,17 @@ import { parse } from "acorn";
 
 const isFunction = (node) => /Function/.test(node.type);
 const isValue = (node) => node.type === "MemberExpression" && !node.computed && node.property.name === "value";
-const isRef = (node) => node.properties.length === 1 && node.properties[0].type === "Property" && node.properties[0].key.name === "value";
+const isRef = (node) => node.properties.length === 1 && node.properties[0].type === "Property" && !node.properties[0].computed && node.properties[0].key.name === "value";
 
 class Unknown extends Error {}
 
 // What can't change anything by itself. Others can also hold any of these.
 const plain = new Set(
   `
-  ArrayExpression BinaryExpression BreakStatement CallExpression ConditionalExpression ContinueStatement
+  ArrayExpression BinaryExpression CallExpression ConditionalExpression DoWhileStatement EmptyStatement
   ExpressionStatement IfStatement Literal LogicalExpression NewExpression Program ReturnStatement
-  SpreadElement TemplateElement TemplateLiteral ThrowStatement WhileStatement
+  SequenceExpression SpreadElement SwitchCase TemplateElement TemplateLiteral ThrowStatement TryStatement
+  WhileStatement
   `.trim().split(/\s+/),
 );
 
@@ -31,6 +32,7 @@ const plain = new Set(
 // `objects`, it lets other fields be written.
 export const watchRefs = (source, module, { objects = false } = {}) => {
   const edits = [];
+  const variables = [];
   const put = (at, text, variable) => edits.push({ at, text, variable });
   // Does the inner ones in between, so that they also end up in between.
   const around = (node, before, after, inner, variable) => {
@@ -39,16 +41,18 @@ export const watchRefs = (source, module, { objects = false } = {}) => {
     put(node.end, after, variable);
   };
 
-  const declare = (scope, id, kind, by) => {
+  const declare = (scope, id, watchable, by) => {
     if (id.type !== "Identifier") throw new Unknown();
-    scope.names.set(id.name, { kind, by, shared: false, changes: false });
+    const variable = { watchable, by, shared: false, changes: false };
+    variables.push(variable);
+    scope.names.set(id.name, variable);
   };
   const open = (outer, by, statements) => {
     const scope = { outer, by, names: new Map() };
     for (const statement of statements) {
       const node = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-      if (node?.type === "VariableDeclaration") for (const { id } of node.declarations) declare(scope, id, node.kind, by);
-      if (node?.type === "FunctionDeclaration") declare(scope, node.id, "function", by);
+      if (node?.type === "VariableDeclaration") for (const { id } of node.declarations) declare(scope, id, node.kind === "let", by);
+      if (node?.type === "FunctionDeclaration") declare(scope, node.id, false, by);
     }
     return scope;
   };
@@ -70,23 +74,38 @@ export const watchRefs = (source, module, { objects = false } = {}) => {
     if (isFunction(node)) {
       if (node.async || node.generator) throw new Unknown();
       const inner = { outer: scope, by: node, names: new Map() };
-      for (const param of node.params) declare(inner, param, "param", node);
+      for (const param of node.params) declare(inner, param, false, node);
       return visit(node.body, inner);
     }
     switch (node.type) {
       case "ImportDeclaration":
       case "ExportAllDeclaration":
+      case "BreakStatement":
+      case "ContinueStatement":
         return;
       case "ExportNamedDeclaration":
         return all([node.declaration], scope);
+      case "LabeledStatement":
+        return visit(node.body, scope);
       case "BlockStatement":
         return all(node.body, open(scope, scope.by, node.body));
+      case "SwitchStatement":
+        visit(node.discriminant, scope);
+        return all(node.cases, open(scope, scope.by, node.cases.flatMap((c) => c.consequent)));
+      case "CatchClause": {
+        const inner = { outer: scope, by: scope.by, names: new Map() };
+        if (node.param) declare(inner, node.param, false, scope.by);
+        return visit(node.body, inner);
+      }
       case "ForStatement":
         scope = open(scope, scope.by, [node.init].filter(Boolean));
         return all([node.init, node.test, node.update, node.body], scope);
-      case "ForOfStatement":
-        scope = open(scope, scope.by, [node.left]);
-        return all([node.right, node.body], scope);
+      case "ForOfStatement": {
+        if (node.await || node.left.type !== "VariableDeclaration" || node.left.kind === "var") throw new Unknown();
+        const inner = { outer: scope, by: scope.by, names: new Map() };
+        for (const { id } of node.left.declarations) declare(inner, id, false, scope.by);
+        return all([node.right, node.body], inner);
+      }
       case "VariableDeclaration":
         for (const { id, init, end } of node.declarations) {
           all([init], scope);
@@ -101,7 +120,7 @@ export const watchRefs = (source, module, { objects = false } = {}) => {
       case "UpdateExpression":
         if (node.argument.type !== "Identifier") throw new Unknown();
         // It is never one of ours.
-        if (use(scope, node.argument.name, true).kind === "let") throw new Unknown();
+        use(scope, node.argument.name, true).watchable = false;
         return;
       case "UnaryExpression":
         if (node.operator === "delete" && !objects) throw new Unknown();
@@ -146,8 +165,8 @@ export const watchRefs = (source, module, { objects = false } = {}) => {
   try {
     const { body } = parse(source, { ecmaVersion: "latest", sourceType: "module" });
     all(body, open(undefined, undefined, body));
+    if (variables.some((v) => v.shared && v.changes && !v.watchable)) return;
     const kept = edits.filter(({ variable }) => !variable || (variable.shared && variable.changes));
-    if (kept.some(({ variable }) => variable && variable.kind !== "let")) return;
     let result = "";
     let done = 0;
     for (const { at, text } of kept.sort((a, b) => a.at - b.at)) {

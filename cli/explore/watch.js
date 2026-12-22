@@ -22,7 +22,7 @@ const edits = {
   "Effect.Aff": [
     ...on(
       "supervised",
-      before("var supervised = $.cell(); ", 1, /var fibers  = \{\};/g),
+      before("var supervised = $.cell(); ", 1, /var fibers\s+=\s+\{\};\s*var fiberId\s+=\s+0;/g),
       before(write, 1, /var fid = fiberId\+\+;/g),
       before(write, 1, /count--;\s*delete fibers\[fid\];/g),
       before(write, 1, /return count === 0;/g),
@@ -41,7 +41,7 @@ const edits = {
     ),
     ...on(
       "tree$",
-      before("var tree$ = $.cell(); ", 1, /var early  /g),
+      before("var tree$ = $.cell(); ", 1, /var early\s+=\s+/g),
       before(write, 1, /count--;\s*if \(count === 0\) \{\s*cb\(result\)/g),
       before(write, 2, /delete kills\[kid\];/g),
       before(write, 1, /delete fibers\[fiber\._1\];/g),

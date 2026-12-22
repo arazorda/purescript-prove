@@ -6,23 +6,27 @@ import Prelude
 
 import Data.Array (filter, foldM, head, index, length, mapWithIndex, null, sortWith, snoc, (..), (:))
 import Data.DateTime.Instant (unInstant)
+import Data.Either (isLeft)
 import Data.Foldable (for_, minimum, sum)
 import Data.Int (toNumber)
 import Data.JSDate as JSDate
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set (Set)
 import Data.Set as Set
+import Data.String (Pattern(..), contains)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (for)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Effect.Aff (Aff)
+import Effect.Aff (Aff, attempt, error, forkAff, killFiber)
 import Effect.Class (liftEffect)
 import Effect.Now (now)
 import Effect.Random as Random
 import Effect.Ref as Ref
 import Effect.Timer (clearInterval, setInterval, setTimeout)
-import Proof.Concurrent (EveryOrder(..))
+import Proof.Concurrent (EveryOrder(..), choose, everyOrder, untilQuiet)
+import Proof.Concurrent as Concurrent
+import Proof.Network (newProcess, request)
 import Test.Explorer (anyTime, explore, setImmediate)
 import Test.Random (Random, below, chance, newRandom, oneOf)
 import Test.Report (equal, holds, report, test)
@@ -76,6 +80,23 @@ main = report do
         Ref.read interval >>= flip for_ clearInterval
         void (setTimeout 100 (Ref.read times >>= end <<< (_ == 3)))
     Ref.write (Just id) interval
+  ends "two intervals of the same period both fire" "1 order" \end -> do
+    first <- Ref.new 0
+    second <- Ref.new 0
+    id1 <- Ref.new Nothing
+    id2 <- Ref.new Nothing
+    let
+      finish = do
+        a <- Ref.read first
+        b <- Ref.read second
+        when (a >= 2 && b >= 2) do
+          Ref.read id1 >>= flip for_ clearInterval
+          Ref.read id2 >>= flip for_ clearInterval
+          end (a == 2 && b == 2)
+    i1 <- setInterval 10 (Ref.modify_ (_ + 1) first *> finish)
+    i2 <- setInterval 10 (Ref.modify_ (_ + 1) second *> finish)
+    Ref.write (Just i1) id1
+    Ref.write (Just i2) id2
   ends "timers never fire early by the clock, which is also in new dates" "1 order" \end -> do
     started <- time
     void $ setTimeout 10 $ void $ setTimeout 20 do
@@ -85,6 +106,59 @@ main = report do
     n <- Random.random
     _ <- anyTime ("a " <> show n) (void (anyTime "c" (pure unit)))
     void (anyTime "b" (end true))
+  test "choose with no options fails cleanly" do
+    reached <- liftEffect (Ref.new false)
+    result <- explore { limit: 1000, samples: 0, seed: 1, skip: false } $ everyOrder do
+      _ <- choose "nothing" ([] :: Array Int)
+      liftEffect (Ref.write true reached)
+      pure true
+    equal "verdict" "failed" result.verdict
+    holds ("unexpected message: " <> result.text) (contains (Pattern "nothing") result.text && not (contains (Pattern "undefined") result.text))
+    equal "never returns" false =<< liftEffect (Ref.read reached)
+  test "cancelling untilQuiet removes its pending event" do
+    result <- explore { limit: 1000, samples: 0, seed: 1, skip: false } $ everyOrder do
+      fiber <- forkAff untilQuiet
+      Concurrent.anyTime "cancel"
+      killFiber (error "stop") fiber
+      untilQuiet
+      pure true
+    equal "cancelling untilQuiet" { verdict: "checked", text: "1 order" } result
+  test "a request gets no ghost answer after timing out" do
+    result <- explore { limit: 1000, samples: 0, seed: 1, skip: false } $ everyOrder do
+      server <- newProcess "server"
+      handled <- liftEffect (Ref.new false)
+      outcome <- attempt (request server "ping" (liftEffect (Ref.write true handled)))
+      ranBeforeTimeout <- liftEffect (Ref.read handled)
+      untilQuiet
+      pure (not (isLeft outcome && ranBeforeTimeout))
+    equal "verdict" "failed" result.verdict
+    holds ("ghost answer fired:\n" <> result.text) (not (contains (Pattern "gets an answer") result.text))
+  test "cancelling a request removes its pending answer" do
+    result <- explore { limit: 1000, samples: 0, seed: 1, skip: false } $ everyOrder do
+      server <- newProcess "server"
+      handled <- liftEffect (Ref.new false)
+      done <- liftEffect (Ref.new false)
+      fiber <- forkAff (attempt (request server "ping" (liftEffect (Ref.write true handled))) *> liftEffect (Ref.write true done))
+      Concurrent.anyTime "cancel"
+      ran <- liftEffect (Ref.read handled)
+      finished <- liftEffect (Ref.read done)
+      killFiber (error "stop") fiber
+      untilQuiet
+      pure (not (ran && not finished))
+    equal "verdict" "failed" result.verdict
+    holds ("ghost answer fired:\n" <> result.text) (not (contains (Pattern "gets an answer") result.text))
+  test "a negative limit stops right away" do
+    result <- explore { limit: -1, samples: 0, seed: 1, skip: false } (everyOrder (pure true))
+    equal "verdict" "failed" result.verdict
+    holds ("unexpected message: " <> result.text) (contains (Pattern "not finished") result.text)
+  test "setImmediate and repeating 0 ms intervals don't run after a check ends" do
+    fired <- liftEffect (Ref.new 0)
+    result <- explore { limit: 1000, samples: 0, seed: 1, skip: false } $ EveryOrder \_ finished -> do
+      setImmediate (Ref.modify_ (_ + 1) fired)
+      _ <- setInterval 0 (Ref.modify_ (_ + 1) fired)
+      finished true
+    equal "verdict" { verdict: "checked", text: "1 order" } result
+    equal "never fired after completion" 0 =<< liftEffect (Ref.read fired)
   where
   time = do
     Milliseconds now' <- unInstant <$> now

@@ -20,6 +20,10 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), maybe)
 import Data.Tuple (Tuple(..))
 import Effect.Aff (Aff)
+import Effect.Class (liftEffect)
+import Node.Encoding (Encoding(..))
+import Node.FS.Perms (all, mkPerms)
+import Node.FS.Sync (mkdir', writeTextFile)
 import PursProve.CoreFn (Module, QName(..), noPos)
 import PursProve.Docs (Docs, Ty(..))
 import PursProve.Run (cliFolder, fail, run)
@@ -55,7 +59,13 @@ checksIn { core, docs } = Map.toUnfoldable docs.values # mapMaybe \(Tuple name t
 -- | On what `purs` made, or on what `purs-backend-es` makes of that when told these arguments.
 explore :: String -> Maybe (Array String) -> Limits -> Array Check -> Aff (Array { loc :: Loc, verdict :: Verdict })
 explore output backend { orders, states, samples, seed } checks = do
-  result <- run "node" [ cliFolder <> "explore/main.js", stringify (encodeJson { output, backend, samples, seed, checks: map request checks }) ]
+  let
+    folder = output <> "/.prove"
+    config = folder <> "/checks.json"
+  liftEffect do
+    mkdir' folder { recursive: true, mode: mkPerms all all all }
+    writeTextFile UTF8 config (stringify (encodeJson { output, backend, samples, seed, checks: map request checks }))
+  result <- run "node" [ cliFolder <> "explore/main.js", config ]
   when (result.status /= 0) (fail ("The checks didn't run\n" <> result.stderr))
   case decodeJson =<< parseJson result.stdout of
     Right results -> pure (zipWith (\{ loc } r -> { loc, verdict: verdict r }) checks results)

@@ -21,6 +21,9 @@ const { setImmediate: realSetImmediate, Date: RealDate } = globalThis;
 // Lets promises settle between two steps, and has Node report those that nobody handles.
 // Going through the event loop does that too, but takes most of the time. This does nothing
 // while a promise is being settled, so the search has to start from outside of one.
+if (typeof process._tickCallback !== "function") {
+  throw new Error("This version of Node doesn't have `process._tickCallback`, which the explorer needs");
+}
 const settle = () => process._tickCallback();
 
 // What a step reads and writes: a Map from what it is to whether it writes.
@@ -98,8 +101,9 @@ class Run {
     event = { ...event, context: this.context, label: who ? `${who}: ${event.label}` : event.label };
     const nth = (this.labels.get(event.label) ?? 0) + 1;
     this.labels.set(event.label, nth);
-    this.pending.push({ id: ++this.created, start: this.clock.now, nth, ...event });
-    return this.created;
+    const id = ++this.created;
+    this.pending.push({ id, seq: id, start: this.clock.now, nth, ...event });
+    return id;
   }
 
   remove(id) {
@@ -116,7 +120,7 @@ class Run {
     this.fired++;
     this.last = event;
     this.context = event.context;
-    if (event.every) this.pending.push({ ...event, start: this.clock.now });
+    if (event.every) this.pending.push({ ...event, start: this.clock.now, seq: ++this.created });
     this.guard(event.run);
   }
 
@@ -174,7 +178,7 @@ class Run {
     }
     if (this.expected && this.choices.length < this.given.length) this.outcome = UNREPEATABLE;
     // `Aff` throws what a fiber failed with in a timer of its own.
-    for (let event; this.outcome === "" && this.fired < MAX_STEPS && (event = this.pending.find((e) => e.after === 0)); ) {
+    for (let event; this.outcome === "" && this.fired < MAX_STEPS && (event = this.pending.find((e) => e.kind === "timer" && e.after === 0 && !e.every)); ) {
       this.fire(event);
       settle();
     }
@@ -217,15 +221,17 @@ globalThis.clearTimeout = globalThis.clearInterval = globalThis.clearImmediate =
 const { nextTick } = process;
 process.nextTick = (run, ...args) => nextTick(() => current.guard(() => run(...args)));
 
-globalThis.Date = class extends RealDate {
-  constructor(...args) {
-    super(...(args.length === 0 ? [Date.now()] : args));
-  }
-  static now() {
-    current.touch(EVERYTHING, true);
-    return START_OF_TIME + current.clock.read();
-  }
+function FakeDate(...args) {
+  if (!new.target) return new RealDate(FakeDate.now()).toString();
+  return Reflect.construct(RealDate, args.length === 0 ? [FakeDate.now()] : args, new.target);
+}
+FakeDate.prototype = RealDate.prototype;
+Object.setPrototypeOf(FakeDate, RealDate);
+FakeDate.now = () => {
+  current.touch(EVERYTHING, true);
+  return START_OF_TIME + current.clock.read();
 };
+globalThis.Date = FakeDate;
 performance.now = () => Date.now() - START_OF_TIME;
 // The same numbers in each run.
 Math.random = () => {
@@ -261,7 +267,9 @@ globalThis[Symbol.for("purs-prove.explorer")] = {
     return ref;
   },
   untilQuiet(done) {
-    current.add({ kind: "quiet", label: "nothing else happens", run: done });
+    const run = current;
+    const id = run.add({ kind: "quiet", label: "nothing else happens", run: done });
+    return () => run.remove(id);
   },
   context: () => current.context,
   within(context, run) {
@@ -279,6 +287,11 @@ globalThis[Symbol.for("purs-prove.explorer")] = {
     for (const run of process.crashed.splice(0)) run();
   },
   choose(name, shown) {
+    if (shown.length === 0) {
+      const error = `"${name}" has nothing to choose from`;
+      current.end(error);
+      throw new Error(error);
+    }
     const labels = shown.map((s) => `${name}: ${s}`);
     current.touch(EVERYTHING, true);
     const { taken } = current.pick(labels);
@@ -329,9 +342,16 @@ const search = (test, { limit, skip = false, samples = 0, seed = 1 }) => {
   const failed = (text) => ({ verdict: "failed", text });
   let runs = 0;
   let orders = 0;
-  const todo = [{ given: [], expected: [] }];
-  for (const { given, expected } of todo) {
-    if (runs === limit) {
+  let todo = [{ given: [], expected: [] }];
+  let head = 0;
+  while (head < todo.length) {
+    const { given, expected } = todo[head];
+    todo[head++] = undefined;
+    if (head >= 1024 && head * 2 >= todo.length) {
+      todo = todo.slice(head);
+      head = 0;
+    }
+    if (runs >= limit) {
       const amount = count(orders, "order");
       if (samples === 0) return failed(`not finished: it holds in the first ${amount}, but there are more. Make it smaller, raise \`--orders\`, or try some of the others with \`--samples\``);
       const found = sample(test, samples, generator(seed));

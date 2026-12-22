@@ -1,3 +1,4 @@
+import { parse } from "acorn";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,4 +30,9 @@ export const pretendingImpl = (version) => (run) => async () => {
   }
 };
 
-export const isKnown = (source) => watchRefs(source, "M", { objects: true }) !== undefined;
+export const isKnown = (source) => {
+  const watched = watchRefs(source, "M", { objects: true });
+  if (watched === undefined) return false;
+  parse(watched, { ecmaVersion: "latest", sourceType: "module" });
+  return true;
+};

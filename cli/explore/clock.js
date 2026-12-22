@@ -33,7 +33,7 @@ export class Clock {
         if (other === next || other.after === undefined) continue;
         if (other.kind === next.kind && other.after === next.after) {
           // The same duration again: first come, first served.
-          if (other.id < next.id) return null;
+          if (other.seq < next.seq) return null;
           continue;
         }
         if (jumps) continue;

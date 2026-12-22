@@ -34,12 +34,14 @@ start process task program = liftEffect (inside process task (launchAff_ program
 request :: forall a. Process -> String -> Aff a -> Aff a
 request process task handler = makeAff \done -> do
   waiting <- Ref.new true
+  answered <- Ref.new (pure unit)
   resume <- resumeHere
-  let close = Ref.write false waiting
+  let close = Ref.write false waiting *> join (Ref.read answered)
   forget <- later (task <> " gets no answer") (close *> done (Left (error ("no answer to " <> task))))
   inside process task do
     anyTime "gets the request" *> handler # runAff_ \answer ->
-      whenM (Ref.read waiting) $ resume $ void $ later (task <> " gets an answer") (forget *> done answer)
+      whenM (Ref.read waiting) $ resume do
+        later (task <> " gets an answer") (forget *> done answer) >>= flip Ref.write answered
   pure (effectCanceler (close *> forget))
 
 -- | For what lives outside of a process, such as a database, and calls it back from

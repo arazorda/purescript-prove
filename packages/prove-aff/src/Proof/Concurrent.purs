@@ -6,7 +6,7 @@ import Prelude
 
 import Data.Either (Either(..), either)
 import Effect (Effect)
-import Effect.Aff (Aff, effectCanceler, makeAff, nonCanceler, runAff_)
+import Effect.Aff (Aff, effectCanceler, makeAff, runAff_)
 import Effect.Class (liftEffect)
 import Effect.Exception (Error)
 
@@ -30,7 +30,7 @@ anyTime name = makeAff \done -> effectCanceler <$> anyTimeImpl name (done (Right
 -- | Waits until nothing else can happen, to look at how things end up. Something that
 -- | goes on forever, such as asking again every second, never gets quiet.
 untilQuiet :: Aff Unit
-untilQuiet = makeAff \done -> nonCanceler <$ untilQuietImpl (done (Right unit))
+untilQuiet = makeAff \done -> effectCanceler <$> untilQuietImpl (done (Right unit))
 
 -- | Any of these, each tried in turn: what a server may answer, or an input.
 choose :: forall a. Show a => String -> Array a -> Aff a
@@ -41,6 +41,6 @@ always :: String -> Effect Boolean -> Aff Unit
 always name condition = liftEffect (alwaysImpl name condition)
 
 foreign import anyTimeImpl :: String -> Effect Unit -> Effect (Effect Unit)
-foreign import untilQuietImpl :: Effect Unit -> Effect Unit
+foreign import untilQuietImpl :: Effect Unit -> Effect (Effect Unit)
 foreign import chooseImpl :: forall a. String -> Array String -> Array a -> Effect a
 foreign import alwaysImpl :: String -> Effect Boolean -> Effect Unit
