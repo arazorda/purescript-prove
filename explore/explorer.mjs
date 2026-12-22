@@ -8,6 +8,7 @@ import { format } from "node:util";
 import { promiseHooks } from "node:v8";
 import { Clock } from "./clock.mjs";
 import { message } from "./message.mjs";
+import { generator, shorten } from "./random.mjs";
 
 const MAX_STEPS = 1000;
 const START_OF_TIME = Date.UTC(2000, 0, 1);
@@ -46,9 +47,12 @@ class Run {
   fired = 0;
   idle = false;
 
-  constructor(given, expected) {
+  // `expected` is what it could choose from the last time. `choose` picks one of so many
+  // when it isn't told what to take.
+  constructor(given, expected, choose = () => 0) {
     this.given = given;
     this.expected = expected;
+    this.choose = choose;
   }
 
   end(outcome) {
@@ -60,11 +64,12 @@ class Run {
     if (options.length === 1) return 0;
     const at = this.choices.length;
     const seen = options.join("\n");
-    if (at < this.given.length && this.expected[at].seen !== seen) {
+    if (this.expected && at < this.given.length && this.expected[at].seen !== seen) {
       this.end({ kind: "unrepeatable" });
       return 0;
     }
-    const taken = this.given[at] ?? 0;
+    const wanted = this.given[at] ?? this.choose(options.length);
+    const taken = wanted < options.length ? wanted : 0;
     this.choices.push({ taken, count: options.length, seen });
     return taken;
   }
@@ -218,8 +223,8 @@ globalThis[Symbol.for("purs-prove.explorer")] = {
   },
 };
 
-const runOnce = async (test, given, expected) => {
-  const run = (current = new Run(given, expected));
+const runOnce = async (test, given, expected, choose) => {
+  const run = (current = new Run(given, expected, choose));
   const failed = (error) => () => run.end({ kind: "failed", message: message(error) });
   const finished = (ok) => () => run.end({ kind: ok ? "true" : "false" });
   run.guard(test(failed)(finished));
@@ -230,39 +235,66 @@ const runOnce = async (test, given, expected) => {
     run.next();
     if (run.idle) await run.waitForReal();
   }
-  if (run.choices.length < given.length) run.outcome = { kind: "unrepeatable" };
+  if (expected && run.choices.length < given.length) run.outcome = { kind: "unrepeatable" };
   await run.finish();
   return run;
+};
+
+// Runs it in random orders. Returns the first run that goes wrong, with as few detours as
+// it can.
+const sample = async (test, samples, random, busy) => {
+  for (let i = 0; i < samples; i++) {
+    busy();
+    const found = await runOnce(test, [], null, random);
+    if (found.outcome.kind === "true") continue;
+    // Which choices weren't the first one.
+    const listed = (run) => ({ run, list: run.choices.flatMap(({ taken }, at) => (taken > 0 ? [{ at, taken }] : [])) });
+    const best = await shorten(listed(found), async (detours) => {
+      busy();
+      const given = [];
+      for (const { at, taken } of detours) given[at] = taken;
+      const run = await runOnce(test, Array.from(given, (taken) => taken ?? 0), null);
+      return run.outcome.kind === found.outcome.kind && run.outcome.name === found.outcome.name ? listed(run) : null;
+    });
+    return best.run;
+  }
 };
 
 // Orders with the fewest detours come first, so that a failure is easy to follow.
 //
 // `test` takes what to do when it fails and when it ends with a Boolean, and returns
 // the effect that starts it.
-export const explore = async (test, limit, onBusy = () => {}) => {
+export const explore = async (test, { limit, samples = 0, seed = 1 }, onBusy = () => {}) => {
   await settled();
   quiet = process.getActiveResourcesInfo().length;
   let orders = 0;
   let level = [{ choices: [], at: 0, take: 0 }];
   let told = RealDate.now();
+  const busy = () => {
+    if (RealDate.now() - told < 1000) return;
+    told = RealDate.now();
+    onBusy();
+  };
+  const wrong = (run) => ({ ...run.outcome, orders, readsClock, story: run.story() });
   while (level.length > 0) {
     const following = [];
     for (const { choices, at, take } of level) {
-      if (orders >= limit) return { kind: "unfinished", orders, readsClock };
+      if (orders >= limit) {
+        if (samples === 0) return { kind: "unfinished", orders, readsClock };
+        const found = await sample(test, samples, generator(seed), busy);
+        return found ? wrong(found) : { kind: "sampled", orders, runs: samples, readsClock };
+      }
       const given = choices.slice(0, at).map((c) => c.taken);
       if (choices.length > 0) given.push(take);
       const run = await runOnce(test, given, choices);
       orders++;
-      if (run.outcome.kind !== "true") return { ...run.outcome, orders, readsClock, story: run.story() };
+      if (run.outcome.kind !== "true") return wrong(run);
       for (let i = given.length; i < run.choices.length; i++) {
         for (let other = 1; other < run.choices[i].count; other++) {
           following.push({ choices: run.choices, at: i, take: other });
         }
       }
-      if (RealDate.now() - told > 1000) {
-        told = RealDate.now();
-        onBusy();
-      }
+      busy();
     }
     level = following;
   }

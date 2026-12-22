@@ -25,7 +25,7 @@ const program = (size) => {
 
 const { anyTime } = globalThis[Symbol.for("purs-prove.explorer")];
 
-const tried = async (root, size) => {
+const tried = async (root, size, options = { limit: 1_000_000 }) => {
   const orders = new Set();
   const test = () => (finished) => () => {
     let order = "";
@@ -44,7 +44,8 @@ const tried = async (root, size) => {
     };
     root.starts.forEach(start);
   };
-  const result = await explore(test, 1_000_000);
+  const result = await explore(test, options);
+  if (options.samples) return orders;
   if (result.kind !== "true") problems.push(`${JSON.stringify(root)}: ${JSON.stringify(result)}`);
   if (result.orders !== orders.size) problems.push(`${JSON.stringify(root)}: ${result.orders} runs for ${orders.size} orders`);
   return orders;
@@ -100,11 +101,16 @@ const node = ({ due, fire, wait, pause }) => {
 let programs = 0;
 let found = 0;
 let all = 0;
+let sampled = 0;
 for (let i = 0; i < 150; i++) {
   names = 0;
   const size = 3 + below(4);
   const root = program(size);
   const orders = await tried(root, size);
+  // Random runs have to be among them, and see most.
+  const some = await tried(root, size, { limit: 1, samples: 200, seed: 1 + below(1000) });
+  for (const order of some) if (!orders.has(order)) problems.push(`${JSON.stringify(root)}: ${order} can't happen`);
+  sampled += some.size;
   const seen = new Set();
   for (let j = 0; j < 2000; j++) seen.add(simulated(root, plain)).add(simulated(root, node));
   for (const order of seen) if (!orders.has(order)) problems.push(`${JSON.stringify(root)}: ${order} was missed`);
@@ -112,6 +118,8 @@ for (let i = 0; i < 150; i++) {
   found += seen.size;
   all += orders.size;
 }
+
+if (sampled < all * 0.9) problems.push(`random runs only saw ${sampled} of ${all} orders`);
 
 // Three programs of two steps each can be mixed in 6! / (2! * 2! * 2!) ways.
 const chain = (a, b) => ({ name: a, starts: [{ name: b, starts: [] }] });
@@ -123,7 +131,7 @@ if ([...sorted].join() !== "bac") problems.push(`three timers: ${[...sorted].joi
 
 // `run` gets what to do at the end.
 const expect = async (name, kind, orders, run) => {
-  const result = await explore(() => (finished) => () => run((ok) => finished(ok)()), 1000);
+  const result = await explore(() => (finished) => () => run((ok) => finished(ok)()), { limit: 1000 });
   if (result.kind !== kind || result.orders !== orders) problems.push(`${name}: ${JSON.stringify(result)}`);
 };
 const step = (name) => new Promise((resolve) => anyTime(name, resolve));
@@ -162,5 +170,5 @@ await expect("the same random numbers", "true", 2, async (end) => {
   end(true);
 });
 
-if (process.argv[3]) process.stderr.write(`${programs} programs, ${all} orders tried, ${found} of them seen\n`);
+if (process.argv[3]) process.stderr.write(`${programs} programs, ${all} orders tried, ${found} of them seen, ${sampled} in random runs\n`);
 process.stdout.write(problems.slice(0, 10).join("\n"));

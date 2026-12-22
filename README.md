@@ -152,7 +152,7 @@ later can still lose to a long one.
 A check is not a proof. It covers every order, but only for the inputs and the number of
 fibers it has, so keep both small and use `choose`. Nine steps in three fibers have 1,680
 orders, and twelve in four have 369,600. It stops at 100,000 and then counts as failed, which
-`--orders` changes.
+`--orders` changes. See also [when there is too much to try](#when-there-is-too-much-to-try).
 
 See [Accounts.Checks](examples/src/Accounts/Checks.purs) and
 [Suggestions.Checks](examples/src/Suggestions/Checks.purs), and
@@ -224,12 +224,27 @@ An action that isn't possible returns the state as it was.
   one of the design's, and each step has to be one the design can take, or leave its state
   as it is. This says what may happen, not that it does, so add an `eventually` for that.
 - **It has to have an end of states.** It stops at a million and then counts as failed,
-  which `--states` changes. For a machine that counts on forever, use `onlyWhile`.
+  which `--states` changes. For a machine that counts on forever, use `onlyWhile`. See also
+  [when there is too much to try](#when-there-is-too-much-to-try).
 
 A check isn't a proof here either: it covers every state, but only for the actions and
 starts it was given. For all of them, prove that each step keeps a rule true. See also
 [Jobs.Checks](examples/src/Jobs/Checks.purs), and
 [Bogus.Machines](bogus/src/Bogus/Machines.purs) for what goes wrong.
+
+## When there is too much to try
+
+With `--samples 1000`, a check that has too many orders or states to try them all goes on
+with 1,000 random runs. If nothing goes wrong, it doesn't fail:
+
+```
+SAMPLED Bogus.Large.manyButFine (100000 orders and 1000 random runs)
+```
+
+This finds bugs that take many steps to get to, and leaves out the steps that don't matter
+before it shows them. But it says nothing about what it hasn't tried, so make checks small
+enough for `CHECKED` where you can. The runs are the same each time, unless you change
+`--seed`. For a machine, each goes on for up to 100 steps.
 
 ## What works
 

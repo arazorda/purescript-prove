@@ -4,17 +4,29 @@
 //
 // A run that breaks one of those goes on forever without what should happen. As there
 // are finitely many states, it then ends in a loop, or in a state where it stops.
+//
+// Machines with too many states are tried in part. States it hasn't gone on from are
+// then treated as if nothing was known about them, so what it finds is still right.
 import { message } from "./message.mjs";
+import { generator, shorten } from "./random.mjs";
+
+// How far a random run goes.
+const LENGTH = 100;
 
 // They would end up between the results.
 for (const name of ["log", "info", "warn", "error", "debug"]) console[name] = () => {};
 
-// Pairs of numbers, for each state in turn.
+// Pairs of numbers for each state.
 class Edges {
   data = new Int32Array(1024);
   size = 0;
-  // Where those of each state start.
-  first = [0];
+  // Where those of each state are.
+  first = [];
+  end = [];
+
+  open(id) {
+    this.first[id] = this.size;
+  }
 
   add(action, target) {
     if (this.size === this.data.length) {
@@ -26,10 +38,40 @@ class Edges {
     this.data[this.size++] = target;
   }
 
-  close() {
-    this.first.push(this.size);
+  close(id) {
+    this.end[id] = this.size;
+  }
+
+  has(id) {
+    return this.end[id] !== undefined;
   }
 }
+
+// The rules of a machine by what has to be done for them, or what is wrong with it.
+const plan = (machine) => {
+  const broken = (why) => ({ broken: { kind: "broken", message: why } });
+  const some = (...kinds) => machine.rules.filter((r) => kinds.includes(r.kind));
+  const fairness = some("fair", "stronglyFair");
+  const limits = some("onlyWhile");
+  if (machine.start.length === 0) return broken("it has no state to start in");
+  if (machine.actions.length === 0) return broken("it has no actions");
+  if (machine.rules.length === fairness.length + limits.length) return broken("it has no rules to check");
+  const groups = fairness.map((r) => ({ strong: r.kind === "stronglyFair", has: machine.actions.map((a) => r.action(a)) }));
+  for (const [i, g] of groups.entries()) {
+    if (!g.has.includes(true)) return broken(`one of its \`${fairness[i].kind}\` rules is about none of its actions`);
+  }
+  return {
+    machine,
+    limits,
+    groups,
+    always: some("always"),
+    eachStep: some("eachStep", "follows"),
+    stops: some("stopsOnlyWhen"),
+    lasting: some("eventually", "leadsTo", "settles"),
+    // Those that haven't come up yet.
+    goals: some("canReach"),
+  };
+};
 
 class Search {
   states = [];
@@ -42,36 +84,12 @@ class Search {
   // Where it is, in case a function of the program throws.
   at = null;
 
-  constructor(machine, limit, onBusy) {
-    this.machine = machine;
-    this.limit = limit;
+  constructor(plan, onBusy) {
+    this.plan = plan;
+    this.machine = plan.machine;
     this.onBusy = onBusy;
-    this.number = machine.numbering();
+    this.number = plan.machine.numbering();
     this.told = Date.now();
-    const some = (...kinds) => machine.rules.filter((r) => kinds.includes(r.kind));
-    this.always = some("always");
-    this.eachStep = some("eachStep", "follows");
-    this.stops = some("stopsOnlyWhen");
-    this.goals = some("canReach");
-    this.lasting = some("eventually", "leadsTo", "settles");
-    this.fairness = some("fair", "stronglyFair");
-    this.limits = some("onlyWhile");
-  }
-
-  run() {
-    const { machine } = this;
-    const broken = (why) => ({ kind: "broken", message: why });
-    if (machine.start.length === 0) return broken("it has no state to start in");
-    if (machine.actions.length === 0) return broken("it has no actions");
-    if (machine.rules.length === this.fairness.length + this.limits.length) return broken("it has no rules to check");
-    this.groups = this.fairness.map((r) => ({
-      strong: r.kind === "stronglyFair",
-      has: machine.actions.map((a) => r.action(a)),
-    }));
-    for (const [i, g] of this.groups.entries()) {
-      if (!g.has.includes(true)) return broken(`one of its \`${this.fairness[i].kind}\` rules is about none of its actions`);
-    }
-    return this.reach() ?? this.last() ?? { kind: "true", ...this.counts() };
   }
 
   counts() {
@@ -93,78 +111,99 @@ class Search {
     this.via.push(action);
     this.depth.push(parent < 0 ? 0 : this.depth[parent] + 1);
     this.at = { state: id };
-    for (const r of this.always) {
+    for (const r of this.plan.always) {
       if (!r.state(state)) return { id, wrong: { kind: "always", name: r.name, story: this.path(id) } };
     }
     if (parent < 0) {
-      for (const r of this.eachStep) {
+      for (const r of this.plan.eachStep) {
         if (r.kind !== "follows" || r.state(state)) continue;
         const note = `In the design that is ${r.view(state)}, and it doesn't start there`;
         return { id, wrong: { kind: r.kind, name: r.name, story: [...this.path(id), { note }] } };
       }
     }
-    this.goals = this.goals.filter((r) => !r.state(state));
-    this.cut.push(!this.limits.every((r) => r.state(state)));
+    if (this.plan.goals.length > 0) this.plan.goals = this.plan.goals.filter((r) => !r.state(state));
+    this.cut.push(!this.plan.limits.every((r) => r.state(state)));
     return { id };
   }
 
-  reach() {
-    const { machine, states } = this;
-    for (const state of machine.start) {
+  // Everything it can reach, unless there are too many states.
+  reach(limit) {
+    for (const state of this.machine.start) {
       this.at = null;
       const { wrong } = this.visit(state, -1, -1);
       if (wrong) return wrong;
     }
-    for (let id = 0; id < states.length; id++) {
-      if (states.length > this.limit) return { kind: "unfinished", ...this.counts(), states: id };
-      this.busy();
-      const state = states[id];
-      if (!this.cut[id]) {
-        for (let a = 0; a < machine.actions.length; a++) {
-          this.at = { state: id, action: a };
-          const after = machine.step(state)(machine.actions[a]);
-          if (after === state) continue;
-          const { id: target, wrong } = this.visit(after, id, a);
-          if (target === id) continue;
-          this.at = { state: id, action: a };
-          for (const r of this.eachStep) {
-            if (r.step(state)(machine.actions[a])(after)) continue;
-            const story = [...this.path(id), this.line(a, id, after)];
-            if (r.kind === "follows") story.push({ note: `In the design the last step goes from ${r.view(state)} to ${r.view(after)}, which no action does` });
-            return { kind: r.kind, name: r.name, story };
-          }
-          if (wrong) return wrong;
-          this.edges.add(a, target);
-        }
-        this.at = { state: id };
-        if (this.edges.size === this.edges.first[id]) {
-          for (const r of this.stops) {
-            if (!r.state(state)) return { kind: "stopsOnlyWhen", name: r.name, story: this.path(id) };
-          }
-        }
+    for (let id = 0; id < this.states.length; id++) {
+      if (this.states.length > limit) {
+        this.tried = id;
+        return;
       }
-      this.edges.close();
+      this.busy();
+      const wrong = this.expand(id);
+      if (wrong) return wrong;
     }
-    const [goal] = this.goals;
-    if (goal) return { kind: "canReach", name: goal.name, ...this.counts() };
+  }
+
+  // Tries every action in a state. Returns what is wrong with it, if anything.
+  expand(id) {
+    if (this.cut[id] || this.edges.has(id)) return;
+    const { machine, plan } = this;
+    const state = this.states[id];
+    this.edges.open(id);
+    for (let a = 0; a < machine.actions.length; a++) {
+      this.at = { state: id, action: a };
+      const after = machine.step(state)(machine.actions[a]);
+      if (after === state) continue;
+      const { id: target, wrong } = this.visit(after, id, a);
+      if (target === id) continue;
+      this.at = { state: id, action: a };
+      for (const r of plan.eachStep) {
+        if (r.step(state)(machine.actions[a])(after)) continue;
+        const story = [...this.path(id), this.line(a, id, after)];
+        if (r.kind === "follows") story.push({ note: `In the design the last step goes from ${r.view(state)} to ${r.view(after)}, which no action does` });
+        return { kind: r.kind, name: r.name, story };
+      }
+      if (wrong) return wrong;
+      this.edges.add(a, target);
+    }
+    this.edges.close(id);
+    this.at = { state: id };
+    if (this.edges.size > this.edges.first[id]) return;
+    for (const r of plan.stops) {
+      if (!r.state(state)) return { kind: "stopsOnlyWhen", name: r.name, story: this.path(id) };
+    }
+  }
+
+  // Goes from one state to the next. `choose` gets the steps it can take, and returns
+  // the one to take, or nothing to end there.
+  walk(start, choose) {
+    let { id, wrong } = this.visit(start, -1, -1);
+    while (true) {
+      wrong ??= this.expand(id);
+      if (wrong) return wrong;
+      const step = this.cut[id] ? undefined : choose([...this.steps(id)]);
+      if (!step) return this.last();
+      id = step[1];
+    }
   }
 
   // The steps from a state, as [action, target].
   *steps(id) {
-    const { data, first } = this.edges;
-    for (let i = first[id]; i < first[id + 1]; i += 2) yield [data[i], data[i + 1]];
+    const { data, first, end } = this.edges;
+    for (let i = first[id]; i < end[id]; i += 2) yield [data[i], data[i + 1]];
   }
 
   // The rules about what happens eventually.
   last() {
-    if (this.lasting.length === 0) return;
-    for (const g of this.groups) {
-      g.possible = this.states.map((_, id) => {
+    if (this.plan.lasting.length === 0) return;
+    this.groups = this.plan.groups.map((g) => ({
+      ...g,
+      possible: this.states.map((_, id) => {
         for (const [a] of this.steps(id)) if (g.has[a]) return true;
         return false;
-      });
-    }
-    for (const r of this.lasting) {
+      }),
+    }));
+    for (const r of this.plan.lasting) {
       const holds = (f) => this.states.map((s, id) => ((this.at = { state: id }), f(s)));
       const good = holds(r.state);
       const since = r.kind === "leadsTo" ? holds(r.since) : null;
@@ -172,7 +211,7 @@ class Search {
       const from = [];
       for (let id = 0; id < this.states.length; id++) if (since ? since[id] : this.depth[id] === 0) from.push(id);
       // What happens after a state it doesn't go on from isn't known.
-      const inside = (id) => !this.cut[id] && (settles || !good[id]);
+      const inside = (id) => this.edges.has(id) && (settles || !good[id]);
       const found = this.lasso(from.filter(inside), inside, settles ? (id) => !good[id] : null);
       if (found) return { kind: r.kind, name: r.name, ...found };
     }
@@ -181,7 +220,7 @@ class Search {
   // The nearest way to go on forever inside some states, such that every fair group
   // gets its turn, and, if `needs` is given, such a state comes up again and again.
   lasso(sources, inside, needs) {
-    // The sources come in order of their depth, because states are numbered that way.
+    sources.sort((a, b) => this.depth[a] - this.depth[b]);
     const distance = new Map();
     const back = new Map();
     const queue = [];
@@ -279,7 +318,7 @@ class Search {
       while (calls.length > 0) {
         const call = calls.at(-1);
         const { id } = call;
-        if (call.at < this.edges.first[id + 1]) {
+        if (call.at < this.edges.end[id]) {
           const target = this.edges.data[call.at + 1];
           call.at += 2;
           if (!members.has(target)) continue;
@@ -346,13 +385,30 @@ class Search {
 
   line(action, before, after) {
     const { showState, showAction, actions } = this.machine;
-    return { step: showAction(actions[action]), state: changes(showState(this.states[before]), showState(after)) };
+    return { action, step: showAction(actions[action]), state: changes(showState(this.states[before]), showState(after)) };
+  }
+
+  // How to get to a state: where to start, and the actions to take.
+  route(id) {
+    const actions = [];
+    for (; this.parent[id] >= 0; id = this.parent[id]) actions.unshift(this.via[id]);
+    return { start: this.states[id], actions };
+  }
+
+  // Does something that may throw.
+  guarded(run) {
+    try {
+      return run();
+    } catch (error) {
+      if (!this.at) throw error;
+      return { kind: "failed", message: message(error), story: this.storyAt() };
+    }
   }
 
   // The way to where it threw.
   storyAt() {
     const { state, action } = this.at;
-    const last = action === undefined ? [] : [{ step: this.machine.showAction(this.machine.actions[action]) }];
+    const last = action === undefined ? [] : [{ action, step: this.machine.showAction(this.machine.actions[action]) }];
     return [...this.path(state), ...last];
   }
 }
@@ -392,16 +448,60 @@ const changes = (before, after) => {
   return different.length > 0 ? different.map(([name, value]) => `${name}: ${value}`).join(", ") : after;
 };
 
-export const explore = async (check, limit, onBusy = () => {}) => {
-  const search = new Search(
-    check((machine) => machine),
-    limit,
-    onBusy,
-  );
-  try {
-    return search.run();
-  } catch (error) {
-    if (!search.at) throw error;
-    return { kind: "failed", message: message(error), story: search.storyAt() };
+// Goes on at random from where it always starts, or from where the search stopped.
+// Returns the first thing that is wrong, with as few steps as it can.
+const sample = async (search, samples, random) => {
+  const { plan, machine, onBusy } = search;
+  const walk = (start, choose) => {
+    const one = new Search(plan, onBusy);
+    return one.guarded(() => one.walk(start, choose));
+  };
+  // Actions that aren't possible are left out.
+  const taking = (actions) => {
+    const left = [...actions];
+    return (steps) => {
+      while (left.length > 0) {
+        const action = left.shift();
+        const step = steps.find(([a]) => a === action);
+        if (step) return step;
+      }
+    };
+  };
+  for (let i = 0; i < samples; i++) {
+    search.busy();
+    const route =
+      i % 2 === 0
+        ? { start: machine.start[random(machine.start.length)], actions: [] }
+        : search.route(search.tried + random(search.states.length - search.tried));
+    const known = taking(route.actions);
+    let far = 0;
+    const found = walk(route.start, (steps) => known(steps) ?? (far++ < LENGTH && steps.length > 0 ? steps[random(steps.length)] : undefined));
+    if (!found) continue;
+    const listed = (result) => ({ result, list: result.story.filter((l) => l.action !== undefined).map((l) => l.action) });
+    const best = await shorten(listed(found), (actions) => {
+      search.busy();
+      const result = walk(route.start, taking(actions));
+      return result?.kind === found.kind && result.name === found.name ? listed(result) : null;
+    });
+    return best.result;
   }
+};
+
+export const explore = async (check, { limit, samples = 0, seed = 1 }, onBusy = () => {}) => {
+  const planned = plan(check((machine) => machine));
+  if (planned.broken) return planned.broken;
+  const search = new Search(planned, onBusy);
+  const wrong = search.guarded(() => search.reach(limit) ?? search.last());
+  if (wrong) return wrong;
+  const { states, limited } = search.counts();
+  if (search.tried === undefined) {
+    const [goal] = planned.goals;
+    return goal ? { kind: "canReach", name: goal.name, states } : { kind: "true", states, limited };
+  }
+  const part = { states: search.tried, limited };
+  if (samples === 0) return { kind: "unfinished", ...part };
+  const found = await sample(search, samples, generator(seed));
+  if (found) return found;
+  const [goal] = planned.goals;
+  return { kind: goal ? "unseen" : "sampled", name: goal?.name, ...part, runs: samples };
 };

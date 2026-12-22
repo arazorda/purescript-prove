@@ -1,5 +1,5 @@
 // Runs checks, several at a time. Takes one argument, JSON like
-// { output, checks: [{ module, name, kind, limit }] }, where the kind is "orders" or
+// { output, samples, seed, checks: [{ module, name, kind, limit }] }, where the kind is "orders" or
 // "states", and prints one result per check.
 import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,12 +9,12 @@ import { Worker } from "node:worker_threads";
 // A step that takes longer than this is taken to be an endless loop.
 const PATIENCE = 20_000;
 
-const { output, checks } = JSON.parse(process.argv[2]);
+const { output, samples, seed, checks } = JSON.parse(process.argv[2]);
 
 const check = ({ module, name, kind, limit }) =>
   new Promise((done) => {
     const url = pathToFileURL(resolve(join(output, module, "index.js"))).href;
-    const worker = new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { url, name, kind, limit } });
+    const worker = new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { url, name, kind, options: { limit, samples, seed } } });
     let timer;
     const finish = (result) => {
       clearTimeout(timer);

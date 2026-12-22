@@ -30,6 +30,8 @@ import PursProve.Translate (Loc)
 
 type Explored =
   { checked :: Array { name :: QName, amount :: String }
+  -- | Those with too much to try, and nothing wrong in what was tried.
+  , sampled :: Array { name :: QName, amount :: String }
   , failures :: Array { loc :: Loc, message :: String }
   -- | Checks that looked at the time.
   , timed :: Array QName
@@ -59,6 +61,7 @@ type Result =
   { kind :: String
   , orders :: Maybe Int
   , states :: Maybe Int
+  , runs :: Maybe Int
   , limited :: Maybe Boolean
   , stops :: Maybe Boolean
   , readsClock :: Maybe Boolean
@@ -70,10 +73,10 @@ type Result =
 
 type Line = { step :: Maybe String, text :: Maybe String, state :: Maybe String, note :: Maybe String }
 
-explore :: { output :: String, orders :: Int, states :: Int } -> Array Check -> Effect Explored
-explore { output, orders, states } checks = do
+explore :: { output :: String, orders :: Int, states :: Int, samples :: Int, seed :: Int } -> Array Check -> Effect Explored
+explore { output, orders, states, samples, seed } checks = do
   root <- packageRoot
-  result <- run "node" [ Path.concat [ root, "explore", "main.mjs" ], stringify (encodeJson { output, checks: map request checks }) ]
+  result <- run "node" [ Path.concat [ root, "explore", "main.mjs" ], stringify (encodeJson { output, samples, seed, checks: map request checks }) ]
   case decode result.stdout of
     Right results | length results == length checks -> pure (summary (zip checks results))
     Right _ -> throw "Some checks have no result. This is a bug in purs-prove"
@@ -88,13 +91,14 @@ explore { output, orders, states } checks = do
 
 summary :: Array (Tuple Check Result) -> Explored
 summary results =
-  { checked: results # mapMaybe \(Tuple check r) -> if passed r then Just { name: check.loc.name, amount: amount check.kind r } else Nothing
+  { checked: results # mapMaybe \(Tuple check r) -> if r.kind == "true" then Just { name: check.loc.name, amount: amount check.kind r } else Nothing
+  , sampled: results # mapMaybe \(Tuple check r) -> if r.kind == "sampled" then Just { name: check.loc.name, amount: tried check.kind r } else Nothing
   , failures: results # mapMaybe \(Tuple { kind, loc } r) -> if passed r then Nothing else Just { loc, message: explain kind r }
   , timed: results # mapMaybe \(Tuple check r) -> if r.readsClock == Just true then Just check.loc.name else Nothing
   , limited: results # mapMaybe \(Tuple check r) -> if passed r && r.limited == Just true then Just check.loc.name else Nothing
   }
   where
-  passed r = r.kind == "true"
+  passed r = r.kind == "true" || r.kind == "sampled"
 
 amount :: Kind -> Result -> String
 amount kind r = case kind of
@@ -102,6 +106,9 @@ amount kind r = case kind of
   States -> count r.states " state"
   where
   count n what = maybe "many" show n <> what <> (if n == Just 1 then "" else "s")
+
+tried :: Kind -> Result -> String
+tried kind r = amount kind r <> " and " <> maybe "many" show r.runs <> " random runs"
 
 explain :: Kind -> Result -> String
 explain Orders r = case r.kind of
@@ -113,7 +120,7 @@ explain Orders r = case r.kind of
   "endless" -> "still going after " <> maybe "many" show r.steps <> " steps"
   "outside" -> "waits for something outside the program, which can't be put in every order. Replace it with steps made by `anyTime`" <> story
   "unrepeatable" -> "does something else when it runs again in the same order, so its orders can't be tried. It may keep something from the run before, such as a `Ref` outside the check"
-  "unfinished" -> "not finished: it holds in the first " <> amount Orders r <> ", but there are more. Make it smaller, or raise `--orders`"
+  "unfinished" -> "not finished: it holds in the first " <> amount Orders r <> ", but there are more. Make it smaller, raise `--orders`, or try some of the others with `--samples`"
   "hangs" -> "one of its steps doesn't end"
   _ -> "didn't run: " <> message r
   where
@@ -126,11 +133,12 @@ explain States r = case r.kind of
   "follows" -> "doesn't follow " <> quoted r <> after
   "stopsOnlyWhen" -> "no action is possible any more, but " <> quoted r <> " doesn't hold" <> after
   "canReach" -> quoted r <> " is true in none of the " <> amount States r
+  "unseen" -> quoted r <> " hasn't been true in " <> tried States r <> ", but there are more states"
   "eventually" -> quoted r <> " may never become true" <> forever
   "leadsTo" -> quoted r <> " may not become true any more" <> forever
   "settles" -> quoted r <> " may never stay true" <> forever
   "failed" -> "fails with \"" <> message r <> "\"" <> after
-  "unfinished" -> "not finished: nothing is wrong with the first " <> amount States r <> ", but there are more. Give it fewer actions, limit it with `onlyWhile`, or raise `--states`"
+  "unfinished" -> "not finished: nothing is wrong with the first " <> amount States r <> ", but there are more. Give it fewer actions, limit it with `onlyWhile`, raise `--states`, or try some of the others with `--samples`"
   "hangs" -> "one of its steps doesn't end, or it has far too many actions"
   _ -> "didn't run: " <> message r
   where

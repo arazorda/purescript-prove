@@ -107,7 +107,7 @@ const holds = (m) => {
 };
 
 // Follows what the search shows. Returns what is wrong with it.
-const follow = (m, result) => {
+const follow = (m, result, inPart = false) => {
   const f = facts(m);
   const { kind, state, since, step } = m.rule;
   const mark = result.story.findIndex((l) => l.note !== undefined);
@@ -119,7 +119,7 @@ const follow = (m, result) => {
   }
   const last = states.at(-1);
   const length = states.length - 1;
-  if (kind === "always") return state[last] ? "ends in a good state" : length !== distance(m, f, (s) => !state[s]) && "isn't the shortest";
+  if (kind === "always") return state[last] ? "ends in a good state" : !inPart && length !== distance(m, f, (s) => !state[s]) && "isn't the shortest";
   if (kind === "stopsOnlyWhen") return (state[last] || f.steps[last].length > 0) && "ends in a good state";
   if (kind === "eachStep") return step[states.at(-2)][last] && "ends with a good step";
   if (kind === "follows") return (length === 0 ? state[last] : step[states.at(-2)][last]) && "ends with a good step";
@@ -158,11 +158,29 @@ const aroundFairness = {
   inside: null,
 };
 
+// Only looks at a few states, and tries the rest at random. What it finds then has to be
+// wrong too, and it should find most.
+const parts = { missed: 0, found: 0 };
+const inPart = async (m, right) => {
+  const result = await explore(toCheck(m), { limit: 1 + random(3), samples: 20, seed: 1 + random(1000) });
+  if (["sampled", "unseen"].includes(result.kind)) {
+    // "unseen" counts as failed.
+    if (right !== (result.kind === "sampled")) parts.missed++;
+    return;
+  }
+  const wrong =
+    right !== (result.kind === "true") ? `should ${right ? "hold" : "fail"} in part`
+    : !right && m.rule.kind !== result.kind ? "failed for another reason in part"
+    : !right && result.story && follow(m, result, true);
+  if (wrong) return `${wrong}: ${JSON.stringify(m)} gave ${JSON.stringify(result)}`;
+  if (!right) parts.found++;
+};
+
 const count = { good: {}, bad: {} };
 let problems = 0;
 for (let i = 0; i < 20000 && problems < 5; i++) {
   const m = i === 0 ? aroundFairness : randomMachine();
-  const result = await explore(toCheck(m), 1000);
+  const result = await explore(toCheck(m), { limit: 1000 });
   const right = holds(m);
   const tally = right ? count.good : count.bad;
   tally[m.rule.kind] = (tally[m.rule.kind] ?? 0) + 1;
@@ -171,11 +189,33 @@ for (let i = 0; i < 20000 && problems < 5; i++) {
     : right ? result.states !== facts(m).reached.size && "found another number of states"
     : m.rule.kind !== result.kind ? "failed for another reason"
     : result.story && follow(m, result);
-  if (!wrong) continue;
+  if (!wrong) {
+    const problem = await inPart(m, right);
+    if (!problem) continue;
+    problems++;
+    print(problem);
+    continue;
+  }
   problems++;
   print(`${wrong}: ${JSON.stringify(m)} gave ${JSON.stringify(result)}`);
 }
+
+// A random run from the start doesn't get this far, but one from where the search stopped
+// does.
+const chain = {
+  size: 151,
+  actions: 1,
+  next: range(151).map((s) => [Math.min(s + 1, 150)]),
+  start: [0],
+  rule: { kind: "always", state: range(151).map((s) => s < 150) },
+  fair: [],
+  inside: null,
+};
+const far = await explore(toCheck(chain), { limit: 120, samples: 4 });
+if (far.kind !== "always" || far.story.length !== 151) print(`150 steps away: ${JSON.stringify(far)}`);
+
 for (const kind of RULES) {
   if (problems === 0 && !(count.good[kind] > 100 && count.bad[kind] > 100)) print(`too few machines for ${kind}: ${JSON.stringify(count)}`);
 }
-if (process.argv[3]) print(JSON.stringify(count));
+if (problems === 0 && parts.missed > parts.found / 500) print(`random runs miss too much: ${JSON.stringify(parts)}`);
+if (process.argv[3]) print(JSON.stringify({ ...count, parts }));

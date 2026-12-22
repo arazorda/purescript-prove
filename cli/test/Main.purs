@@ -37,6 +37,10 @@ main = do
     slow =
       [ { name: "every example is proved", command: prove "prove-examples", problems: examplesHold <<< verdict }
       , { name: "every bogus theorem is rejected", command: prove "prove-bogus", problems: bogusFails <<< verdict }
+      , { name: "random runs find what is wrong far away"
+        , command: { program: "node", args: [ "bin/purs-prove.js", "-p", "prove-bogus", "--output", ".purs-prove/test-samples", "--orders", "2000", "--states", "2000", "--samples", "500", "Bogus.Large" ] }
+        , problems: samplesFind <<< verdict
+        }
       , { name: "the model of Int agrees with JavaScript", command: int.command, problems: int.problems }
       , { name: "the other models agree with JavaScript on random inputs"
         , command: { program: "node", args: [ "--no-warnings", "cli/test/models.mjs" ] }
@@ -68,23 +72,30 @@ report name problems = do
 prove :: String -> Command
 prove package = { program: "node", args: [ "bin/purs-prove.js", "-p", package, "--output", ".purs-prove/test-" <> package ] }
 
-type Verdict = { status :: Int, proved :: Array String, checked :: Array String, failed :: Array String, text :: String }
+type Verdict = { status :: Int, proved :: Array String, checked :: Array String, sampled :: Array String, failed :: Array String, text :: String }
 
 verdict :: Result -> Verdict
-verdict r = { status: r.status, proved: named "PROVED  ", checked: named "CHECKED ", failed: named "FAILED  ", text: r.stdout <> r.stderr }
+verdict r = { status: r.status, proved: named "PROVED  ", checked: named "CHECKED ", sampled: named "SAMPLED ", failed: named "FAILED  ", text: r.stdout <> r.stderr }
   where
   named prefix = mapMaybe (String.stripPrefix (String.Pattern prefix)) (String.split (String.Pattern "\n") r.stdout)
 
 examplesHold :: Verdict -> Array String
 examplesHold r =
-  if r.status == 0 && null r.failed && Array.length r.proved > 100 && Array.length r.checked > 5 then []
+  if r.status == 0 && null r.failed && null r.sampled && Array.length r.proved > 100 && Array.length r.checked > 5 then []
   else [ r.text ]
+
+samplesFind :: Verdict -> Array String
+samplesFind r =
+  if r.status == 1 && null r.checked && map name r.sampled == [ "largeButFine", "manyButFine" ] && r.failed == map ("Bogus.Large." <> _) [ "allAtOnce", "deepBug", "neverSeen", "stopsFarAway" ] then []
+  else [ r.text ]
+  where
+  name line = fromMaybe line (String.stripPrefix (String.Pattern "Bogus.Large.") =<< Array.head (String.split (String.Pattern " (") line))
 
 bogusFails :: Verdict -> Array String
 bogusFails r =
   (if r.status == 1 then [] else [ "exit status " <> show r.status <> "\n" <> r.text ])
     <> map (_ <> " was proved") (r.proved \\ [ "Bogus.Private.visible", "Bogus.Conjured.vacuous", "Bogus.Loops.fromNever" ])
-    <> map (_ <> " passed") r.checked
+    <> map (_ <> " passed") (r.checked <> r.sampled)
     <> map (_ <> " wasn't reported") (modules \\ failedModules)
   where
   failedModules = nub (map (fromMaybe "" <<< flip Array.index 1 <<< String.split (String.Pattern ".")) r.failed)
@@ -104,6 +115,7 @@ bogusFails r =
     , "ForeignType"
     , "Hidden"
     , "Lawless"
+    , "Large"
     , "Leaning"
     , "Loops"
     , "LostElement"

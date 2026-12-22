@@ -42,6 +42,8 @@ type Options =
   , modules :: Array String
   , orders :: Int
   , states :: Int
+  , samples :: Int
+  , seed :: Int
   }
 
 -- | The modules to look at, and which of them have theorems and checks.
@@ -61,6 +63,9 @@ usage = joinWith "\n"
   , "                      with `--codegen corefn,docs,js`"
   , "  --orders N          How many orders to try for each check (default: 100000)"
   , "  --states N          How many states to try for each check (default: 1000000)"
+  , "  --samples N         If that isn't all of them, also try N runs at random, and don't"
+  , "                      fail if nothing is wrong with those"
+  , "  --seed N            Start from another number for other random runs (default: 1)"
   , "  -h, --help          Show this text"
   ]
 
@@ -69,7 +74,7 @@ main = do
   args <- Array.drop 2 <$> Process.argv
   if elem "--help" args || elem "-h" args then log usage
   else do
-    result <- try case parse { build: true, output: ".purs-prove/output", package: Nothing, modules: [], orders: 100000, states: 1000000 } args of
+    result <- try case parse { build: true, output: ".purs-prove/output", package: Nothing, modules: [], orders: 100000, states: 1000000, samples: 0, seed: 1 } args of
       Left problem -> throw (problem <> "\n\n" <> usage)
       Right options -> check options
     case result of
@@ -83,6 +88,8 @@ parse options args = case uncons args of
   Just { head: "--output", tail } -> value tail \v -> options { output = v }
   Just { head: "--orders", tail } -> number "--orders" tail \n -> options { orders = n }
   Just { head: "--states", tail } -> number "--states" tail \n -> options { states = n }
+  Just { head: "--samples", tail } -> number "--samples" tail \n -> options { samples = n }
+  Just { head: "--seed", tail } -> number "--seed" tail \n -> options { seed = n }
   Just { head: "-p", tail } -> value tail \v -> options { package = Just v }
   Just { head: "--package", tail } -> value tail \v -> options { package = Just v }
   Just { head, tail }
@@ -114,8 +121,8 @@ check options = do
   when (null theorems && null checks) (throw "No theorems or checks found")
   report <- if null theorems then pure nothing else prove options loaded.modules theorems
   explored <-
-    if null checks then pure { checked: [], failures: [], timed: [], limited: [] }
-    else explore { output: options.output, orders: options.orders, states: options.states } checks
+    if null checks then pure { checked: [], sampled: [], failures: [], timed: [], limited: [] }
+    else explore { output: options.output, orders: options.orders, states: options.states, samples: options.samples, seed: options.seed } checks
   log (render report explored)
   pure (succeeded report explored)
 
