@@ -51,9 +51,10 @@ workspace:
       ref: main # or better, a commit
       subdir: lib
     # The same with `subdir: aff` for concurrent programs, `network` for programs in
-    # several processes, and `machine` for state machines
+    # several processes, `database` for transactions, and `machine` for state machines
     prove-aff: ...
     prove-network: ...
+    prove-database: ...
     prove-machine: ...
 ```
 
@@ -193,6 +194,45 @@ What outlives a crash is what you keep outside, such as the `Ref` that stands fo
 [Payments.Checks](examples/src/Payments/Checks.purs), where a shop that crashes between
 charging and writing it down finishes that when it starts again.
 
+## Databases
+
+Most races of a web application are in its database. `Proof.Database` has transactions that
+see each other, wait for each other and fail as those of Postgres do:
+
+```purescript
+newWorld = do
+  db <- newDatabase
+  orders <- table db "orders" _.id [ unique _.seat ] []
+  let
+    services =
+      { transaction: \run -> transaction db ReadCommitted \tx -> run
+          { orders: \{ seat } -> select tx orders \o -> o.seat == seat
+          , reserve: insertIfNew tx orders
+          , markPaid: \{ id } -> void (update tx orders (\o -> o.id == id) _ { paid = true })
+          }
+      , ...
+      }
+```
+
+The rest is your own code. It has to get to its database through something like this
+`services`, which is made from SQL in your application and from this in checks. The SQL itself
+isn't checked. [Tickets](examples/src/Tickets.purs) sells each seat once and takes the money
+once, whoever asks at the same time and wherever the server crashes.
+[Bogus.Databases](bogus/src/Bogus/Databases.purs) has what goes wrong otherwise.
+
+| | |
+|---|---|
+| `transaction db isolation run` | `ReadCommitted`, `RepeatableRead` or `Serializable`. If its process crashes, it is undone |
+| `select`, `selectForUpdate` | The second one also locks the rows |
+| `update`, `delete` | Say how many rows there were |
+| `insert`, `insertIfNew` | The second one is `ON CONFLICT DO NOTHING` |
+| `rows table` | What is committed, to look at in the end |
+
+They fail with `duplicate key in <table>`, `could not serialize access` and `deadlock
+detected`. As in Postgres, any of a deadlock can be the one that fails, and `Serializable` may
+also fail transactions that would have been fine. There are no foreign keys, no `SKIP LOCKED`
+and no limit on connections.
+
 ## State machines
 
 A reducer can be right for each action and still get somewhere it shouldn't. An
@@ -309,6 +349,8 @@ A theorem that reaches one of these fails and says why:
 - For checks, that [explore](explore) tries every order and every state that makes a
   difference. The tests compare it with simulated event loops, and with simpler searches on
   random programs and machines
+- That `Proof.Database` does what your database does. The tests run random transactions in
+  every order in it and in a real Postgres
 - That foreign functions have the type they claim, and are pure unless they are effects.
   An `Error` that isn't a JavaScript error breaks this
 - The PureScript compiler, and Lean's checker
@@ -320,3 +362,6 @@ A theorem that reaches one of these fails and says why:
 npm test
 npm run format
 ```
+
+One of the tests needs `initdb` and `pg_ctl`, which come with Postgres, and is skipped without
+them. It starts a Postgres of its own in a temporary folder.

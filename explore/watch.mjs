@@ -72,7 +72,7 @@ const harmless = new Set(
   Data.Traversable Data.Unfoldable Data.Unfoldable1 Data.Unit Effect Effect.Console
   Effect.Exception Effect.Now Effect.Random Effect.Uncurried Effect.Unsafe Foreign
   Foreign.Index Foreign.Keys Foreign.Object Foreign.Object.ST Foreign.Object.ST.Unsafe
-  Foreign.Object.Unsafe Partial Partial.Unsafe Proof.Concurrent Proof.Network Record.Builder
+  Foreign.Object.Unsafe Partial Partial.Unsafe Proof.Concurrent Proof.Database Proof.Network Record.Builder
   Record.Unsafe Record.Unsafe.Union Unsafe.Coerce
   `.split(/\s+/),
 );

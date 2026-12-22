@@ -1,0 +1,17 @@
+package:
+  name: prove-database
+  description: A database for checks, with transactions that do what those of Postgres do
+  dependencies:
+    - aff
+    - arrays
+    - effect
+    - either
+    - exceptions
+    - foldable-traversable
+    - maybe
+    - ordered-collections
+    - prelude
+    - prove-aff
+    - prove-network
+    - refs
+    - tuples

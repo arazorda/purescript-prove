@@ -4,20 +4,31 @@
   "private": true,
   "description": "Write proofs about PureScript code in PureScript",
   "type": "module",
-  "bin": { "purs-prove": "bin/purs-prove.js" },
-  "files": ["bin", "dist", "explore", "lean", "lean-toolchain"],
+  "bin": {
+    "purs-prove": "bin/purs-prove.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "explore",
+    "lean",
+    "lean-toolchain"
+  ],
   "scripts": {
     "build": "spago build -p prove-cli && node scripts/bundle.mjs",
     "prove": "npm run build && node bin/purs-prove.js -p prove-examples",
-    "test": "npm run build && node --test \"cli/test/*.mjs\"",
+    "test": "npm run build && spago build -p prove-examples && node --test \"cli/test/*.mjs\"",
     "prepare": "npm run build",
-    "format": "purs-tidy format-in-place \"lib/src/**/*.purs\" \"cli/**/*.purs\" \"aff/src/**/*.purs\" \"machine/src/**/*.purs\" \"network/src/**/*.purs\" \"examples/src/**/*.purs\"",
-    "format:check": "purs-tidy check \"lib/src/**/*.purs\" \"cli/**/*.purs\" \"aff/src/**/*.purs\" \"machine/src/**/*.purs\" \"network/src/**/*.purs\" \"examples/src/**/*.purs\""
+    "format": "purs-tidy format-in-place \"lib/src/**/*.purs\" \"cli/**/*.purs\" \"aff/src/**/*.purs\" \"machine/src/**/*.purs\" \"network/src/**/*.purs\" \"database/src/**/*.purs\" \"examples/src/**/*.purs\"",
+    "format:check": "purs-tidy check \"lib/src/**/*.purs\" \"cli/**/*.purs\" \"aff/src/**/*.purs\" \"machine/src/**/*.purs\" \"network/src/**/*.purs\" \"database/src/**/*.purs\" \"examples/src/**/*.purs\""
   },
-  "engines": { "node": ">=22.15.0" },
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "license": "ISC",
   "devDependencies": {
     "esbuild": "0.28.2",
+    "pg": "^8.23.1",
     "purs-tidy": "0.11.1"
   }
 }

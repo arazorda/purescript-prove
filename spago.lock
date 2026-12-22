@@ -46,6 +46,7 @@
             "prelude",
             "prove",
             "prove-aff",
+            "prove-database",
             "prove-machine",
             "prove-network",
             "refs",
@@ -97,6 +98,29 @@
           "dependencies": []
         }
       },
+      "prove-database": {
+        "path": "database",
+        "core": {
+          "dependencies": [
+            "aff",
+            "arrays",
+            "effect",
+            "either",
+            "exceptions",
+            "foldable-traversable",
+            "maybe",
+            "ordered-collections",
+            "prelude",
+            "prove-aff",
+            "prove-network",
+            "refs",
+            "tuples"
+          ]
+        },
+        "test": {
+          "dependencies": []
+        }
+      },
       "prove-examples": {
         "path": "examples",
         "core": {
@@ -116,6 +140,7 @@
             "prelude",
             "prove",
             "prove-aff",
+            "prove-database",
             "prove-machine",
             "prove-network",
             "refs",

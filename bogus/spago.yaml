@@ -19,6 +19,7 @@ package:
     - parallel
     - prove
     - prove-aff
+    - prove-database
     - prove-machine
     - prove-network
     - refs
