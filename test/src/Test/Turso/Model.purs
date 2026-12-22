@@ -18,10 +18,10 @@ import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
 import Effect.Ref as Ref
 import Proof.Concurrent (everyOrder)
-import Proof.Turso (Batch, Table, Violation(..), batch, check, delete, deleteFrom, from, insert, insertFrom, insertIfNew, insertIfNewFrom, newDatabase, referencesMaybe, rows, select, table, unique, uniqueMaybe, update, updateFrom)
+import Proof.Turso (Batch, Table, Violation(..), batch, check, delete, deleteFrom, deleteReturning, from, insert, insertFrom, insertIfNew, insertIfNewFrom, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, referencesMaybe, rows, select, table, unique, uniqueMaybe, update, updateFrom, updateReturning, upsert, upsertFrom)
 import Test.Explorer (explore)
 import Test.Report (equal, report, say)
-import Test.Turso.Cases (Case, Item, Line, Statement(..), cases, end, items, lines, startItems, startLines)
+import Test.Turso.Cases (Case, Item, Line, Note, Statement(..), Tag, cases, end, items, lines, notes, startItems, startLines, startNotes, startTags, tags)
 
 main :: Effect Unit
 main = report do
@@ -43,10 +43,12 @@ endsOf programs = do
       ]
       startItems
     l <- table db [ referencesMaybe _.item i _.id, unique "lines.id" _.id ] startLines
+    tg <- table db [ onDeleteCascade _.item i _.id, unique "tags.id" _.id ] startTags
+    nt <- table db [ onDeleteSetNull _.item _ { item = Nothing } i _.id, unique "notes.id" _.id ] startNotes
     logs <- programs # parTraverse \batches -> batches # traverse \statements ->
-      either failure (joinWith ",") <$> batch db "batch" (traverse (run i l) statements)
+      either failure (joinWith ",") <$> batch db "batch" (traverse (run i l tg nt) statements)
     liftEffect do
-      left <- (\a b -> [ items a, lines b ]) <$> rows i <*> rows l
+      left <- (\a b c d -> [ items a, lines b, tags c, notes d ]) <$> rows i <*> rows l <*> rows tg <*> rows nt
       Ref.modify_ (Set.insert (end logs left)) ends
     pure true
   equal (show programs <> "\n" <> text) "checked" verdict
@@ -57,22 +59,32 @@ endsOf programs = do
     Unique name -> "UNIQUE constraint failed: " <> name
     ForeignKey -> "FOREIGN KEY constraint failed"
 
-run :: Table Item -> Table Line -> Statement -> Batch String
-run i l = case _ of
+run :: Table Item -> Table Line -> Table Tag -> Table Note -> Statement -> Batch String
+run i l tg nt = case _ of
   Items -> items <$> select (from i)
   Lines -> lines <$> select (from l)
+  Tags -> tags <$> select (from tg)
+  Notes -> notes <$> select (from nt)
   InsertItem row -> show <$> insert i row
+  InsertItemReturning row -> items <<< pure <$> insertReturning i row
   InsertItemIfNew row -> show <$> insertIfNew i row
+  UpsertItem row delta -> show <$> upsert i "items.id" row \old -> old { n = old.n + delta }
+  UpsertItemByU row -> show <$> upsert i "items.u" row \old -> old { n = row.n, v = row.v }
   InsertLine row -> show <$> insert l row
   InsertLineIfNew row -> show <$> insertIfNew l row
+  InsertTag row -> show <$> insert tg row
+  InsertNote row -> show <$> insert nt row
   InsertLines n -> show <$> insertFrom l (linesFor n)
   InsertLinesIfNew n -> show <$> insertIfNewFrom l (linesFor n)
+  UpsertLines n -> show <$> upsertFrom l "lines.id" (linesFor n) \old excluded -> old { item = excluded.item, n = old.n + excluded.n }
   Add { from: n, more } -> show <$> update i (\r -> r.n >= n) \r -> r { n = r.n + more }
   SetU id u -> show <$> update i (\r -> r.id == id) _ { u = u }
   SetBoth id new -> show <$> update i (\r -> r.id == id) _ { u = Just new, v = Just new }
   SetItem id item -> show <$> update l (\r -> r.id == id) _ { item = item }
+  BumpItemReturning id more -> items <$> updateReturning i (\r -> r.id == id) \r -> r { n = r.n + more }
   AddLines -> show <$> updateFrom (from l) i (\all r -> any (isOf r) all) \all r -> r { n = r.n + length (filter (isOf r) all) }
   DeleteItem id -> show <$> delete i (\r -> r.id == id)
+  DeleteItemReturning id -> items <$> deleteReturning i (\r -> r.id == id)
   DeleteLines n -> show <$> delete l (\r -> r.n == n)
   DeleteLinesOf n -> show <$> deleteFrom (withN n) l \ids r -> elem r.item (map Just ids)
   where

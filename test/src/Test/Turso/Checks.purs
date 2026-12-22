@@ -3,11 +3,13 @@ module Test.Turso.Checks where
 
 import Prelude
 
-import Data.Either (Either(..))
+import Data.Either (Either(..), isRight)
+import Data.Maybe (Maybe(..), isJust)
 import Data.String (Pattern(..), contains)
 import Effect (Effect)
+import Effect.Class (liftEffect)
 import Proof.Concurrent (everyOrder)
-import Proof.Turso (Violation(..), batch, newDatabase, table, unique, update)
+import Proof.Turso (Violation(..), batch, check, delete, deleteReturning, insert, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, references, rows, table, unique, update, updateReturning, upsert, upsertFrom)
 import Test.Explorer (explore)
 import Test.Report (equal, holds, report, test)
 
@@ -70,3 +72,69 @@ main = report do
       res <- batch db "updates" (update t (const true) \r -> r { a = 9 })
       pure (res == Left (Unique "t.a"))
     equal text "checked" verdict
+
+  test "upsert checks CHECK constraints before conflict resolution and handles multi-row self-conflicts" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      t <- table db [ check "pos" (\r -> r.n >= 1), unique "t.id" _.id ] [ { id: 1, n: 1 } ]
+      r1 <- batch db "bad check" (upsert t "t.id" { id: 1, n: 0 } \old -> old { n = old.n + 1 })
+      r2 <- batch db "self conflict" (upsertFrom t "t.id" (pure [ { id: 2, n: 3 }, { id: 2, n: 4 } ]) \old excluded -> old { n = old.n + excluded.n })
+      saved <- liftEffect (rows t)
+      pure (r1 == Left (Check "pos") && r2 == Right 2 && saved == [ { id: 1, n: 1 }, { id: 2, n: 7 } ])
+    equal text "checked" verdict
+
+  test "insertReturning, updateReturning, and deleteReturning return affected rows" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      t <- table db [ unique "t.id" _.id ] [ { id: 1, n: 10 } ]
+      res <- batch db "crud" ado
+        ins <- insertReturning t { id: 2, n: 20 }
+        upd <- updateReturning t (\r -> r.id == 2) \r -> r { n = r.n + 5 }
+        del <- deleteReturning t (\r -> r.id == 1)
+        in { ins, upd, del }
+      saved <- liftEffect (rows t)
+      pure (res == Right { ins: { id: 2, n: 20 }, upd: [ { id: 2, n: 25 } ], del: [ { id: 1, n: 10 } ] } && saved == [ { id: 2, n: 25 } ])
+    equal text "checked" verdict
+
+  test "multi-level onDeleteCascade and onDeleteSetNull roll back atomically on failure" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      parents <- table db [ unique "p.id" _.id ] [ { id: 1 }, { id: 2 } ]
+      children <- table db [ onDeleteCascade _.pid parents _.id, unique "c.id" _.id ] [ { id: 10, pid: 1 }, { id: 20, pid: 2 } ]
+      grand <- table db [ references _.cid children _.id, unique "g.id" _.id ] [ { id: 100, cid: 10 } ]
+      notes <- table db [ check "has_pid" (isJust <<< _.pid), onDeleteSetNull _.pid _ { pid = Nothing } parents _.id, unique "n.id" _.id ] [ { id: 1, pid: Just 2 } ]
+      -- Deleting parent 1 cascades to child 10, which fails Restrict FK from grandchild 100 -> rolls back!
+      r1 <- batch db "del1" (delete parents (\p -> p.id == 1))
+      -- Deleting parent 2 triggers SetNull on notes, which violates CHECK has_pid -> rolls back!
+      r2 <- batch db "del2" (delete parents (\p -> p.id == 2))
+      -- Removing grandchild 100 allows parent 1 + child 10 cascade to succeed!
+      r3 <- batch db "del1-ok" (delete grand (\g -> g.id == 100) *> delete parents (\p -> p.id == 1))
+      ps <- liftEffect (rows parents)
+      cs <- liftEffect (rows children)
+      ns <- liftEffect (rows notes)
+      pure (r1 == Left ForeignKey && r2 == Left (Check "has_pid") && r3 == Right 1 && ps == [ { id: 2 } ] && cs == [ { id: 20, pid: 2 } ] && ns == [ { id: 1, pid: Just 2 } ])
+    equal text "checked" verdict
+
+  test "onDeleteCascade rolls back when a later statement in the same batch fails" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      parents <- table db [ unique "p.id" _.id ] [ { id: 1 } ]
+      children <- table db [ onDeleteCascade _.pid parents _.id, unique "c.id" _.id ] [ { id: 10, pid: 1 } ]
+      res <- batch db "del-then-fail" (delete parents (\p -> p.id == 1) *> insert parents { id: 1 } *> insert parents { id: 1 })
+      cs <- liftEffect (rows children)
+      pure (res == Left (Unique "p.id") && cs == [ { id: 10, pid: 1 } ])
+    equal text "checked" verdict
+
+  test "delete actions start with the last one that was declared, as in SQLite" do
+    let
+      deleted constraints = explore options $ everyOrder do
+        db <- newDatabase
+        parents <- table db [ unique "p.id" _.id ] [ { id: 1 } ]
+        _ <- table db ([ check "has_y" (isJust <<< _.y) ] <> constraints parents) [ { x: 1, y: Just 1 } ]
+        isRight <$> batch db "delete" (delete parents (const true))
+      cascade parents = onDeleteCascade _.x parents _.id
+      setNull parents = onDeleteSetNull _.y _ { y = Nothing } parents _.id
+    first <- deleted \p -> [ setNull p, cascade p ]
+    equal first.text "checked" first.verdict
+    second <- deleted \p -> [ cascade p, setNull p ]
+    equal second.text "failed" second.verdict

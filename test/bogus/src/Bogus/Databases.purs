@@ -10,7 +10,7 @@ import Effect.Aff (Aff, attempt)
 import Effect.Class (liftEffect)
 import Effect.Ref as Ref
 import Proof.Concurrent (EveryOrder, everyOrder)
-import Proof.Database (Isolation(..), delete, insert, insertIfNew, newDatabase, rows, select, selectForUpdate, table, transaction, unique, update)
+import Proof.Database (Isolation(..), delete, insert, insertIfNew, newDatabase, newDatabaseWith, rows, select, selectForUpdate, selectForUpdateNoWait, table, transaction, unique, update)
 
 type Account = { id :: Int, money :: Int }
 
@@ -96,3 +96,39 @@ insertIfNewWriteSkew = everyOrder do
   { r1, r2 } <- sequential ({ r1: _, r2: _ } <$> parallel (attempt t1) <*> parallel (attempt t2))
   both <- liftEffect ((&&) <$> Ref.read sawConflict <*> Ref.read sawEmpty)
   pure (not (isRight r1 && isRight r2 && both))
+
+-- | Holding a pooled connection while starting a nested transaction deadlocks the pool.
+poolStarvation :: EveryOrder
+poolStarvation = everyOrder do
+  db <- newDatabaseWith { connections: 1 }
+  accounts <- table db "accounts" _.id [] [ { id: 1, money: 0 } ]
+  transaction db ReadCommitted \tx -> do
+    void (select tx accounts (\a -> a.id == 1))
+    transaction db ReadCommitted \inner ->
+      void (update inner accounts (\a -> a.id == 1) _ { money = 1 })
+  pure true
+
+-- | Claiming a job with plain `select` instead of `selectForUpdateSkipLocked` lets two
+-- | workers run the same job twice.
+missingSkipLocked :: EveryOrder
+missingSkipLocked = everyOrder do
+  db <- newDatabase
+  jobs <- table db "jobs" _.id [] [ { id: 1, done: false } ]
+  runs <- liftEffect (Ref.new 0)
+  let
+    worker = transaction db ReadCommitted \tx -> do
+      found <- select tx jobs (not <<< _.done)
+      unless (null found) do
+        void (update tx jobs (\j -> j.id == 1) _ { done = true })
+        liftEffect (Ref.modify_ (_ + 1) runs)
+  parTraverse_ (const worker) [ 1, 2 ]
+  liftEffect (Ref.read runs <#> (_ == 1))
+
+-- | `selectForUpdateNoWait` fails immediately if another transaction holds the lock.
+unhandledNoWait :: EveryOrder
+unhandledNoWait = everyOrder do
+  db <- newDatabase
+  accounts <- table db "accounts" _.id [] [ { id: 1, money: 0 } ]
+  let touch = transaction db ReadCommitted \tx -> void (selectForUpdateNoWait tx accounts (\a -> a.id == 1))
+  parTraverse_ (const touch) [ 1, 2 ]
+  pure true

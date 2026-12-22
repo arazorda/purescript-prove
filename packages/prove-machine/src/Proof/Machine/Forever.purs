@@ -57,7 +57,7 @@ lasso graph groups { from, inside, needed } = case find stops reached.states of
     { found, partOf } = components size steps states
     next state = filter (\s -> partOf s.to == partOf state) (steps state)
     parts = catMaybes $ found # mapWithIndex \nth part -> do
-      guard (length part > 1 && any needed part)
+      guard (any (not <<< null <<< next) part && any needed part)
       let starved = filter (\g -> not (any (any (g.has <<< _.action) <<< next) part)) groups
       guard (not (any (\g -> not g.strong && all (_ `possible` g) part) starved))
       pure { nth, states: part, rest: filter (\state -> not (any (\g -> g.strong && possible state g) starved)) part }

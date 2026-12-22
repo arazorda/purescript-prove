@@ -85,6 +85,10 @@ opaque js.remNegZero : Int32 → Int32 → Int32
 @[inline] def Data.Int.Bits.xor (x y : Int32) := x ^^^ y
 @[inline] def Data.Int.Bits.shl (x y : Int32) := x <<< y
 @[inline] def Data.Int.Bits.shr (x y : Int32) := x >>> y
+-- Before version 6.0.2 of `integers`, this is outside the Int range if it shifts a negative
+-- number by nothing.
+opaque js.zshrNegative : Int32 → Int32
+@[inline] def Data.Int.Bits.zshr (x y : Int32) := if x < 0 ∧ y &&& 31 = 0 then js.zshrNegative x else (x.toUInt32 >>> y.toUInt32).toInt32
 @[inline] def Data.Int.Bits.complement (x : Int32) := ~~~x
 -- JavaScript has two zeros, and `0 / -5` is the other one.
 opaque js.zeroOf : Int32 → { x : Float // (x == 0.0) = true } := fun _ => ⟨0.0, by decide +kernel⟩
@@ -165,6 +169,11 @@ theorem js.mod_toInt (x y : Int32) (h : y ≠ 0) : (Data.EuclideanRing.intMod x 
   | [], [] => true
   | x :: xs, y :: ys => f x y && Data.Eq.eqArrayImpl f xs ys
   | _, _ => false
+@[simp, grind =] theorem js.eqArray_decide {A : Type} [DecidableEq A] (xs ys : List A) :
+    Data.Eq.eqArrayImpl (fun x y => decide (x = y)) xs ys = decide (xs = ys) := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp
+  | cons x xs ih => cases ys <;> simp [ih]
 @[inline] def Data.Eq.«notEq.Data.Eq.eqInt» (x y : Int32) := decide (x ≠ y)
 @[inline] def Data.Eq.«notEq.Data.Eq.eqNumber» (x y : Float) := x != y
 @[inline] def Data.Eq.«notEq.Data.Eq.eqBoolean» (x y : Bool) := decide (x ≠ y)
@@ -260,6 +269,22 @@ macro_rules | `(tactic| ps_undefined) => `(tactic| first
 termination_by xs.length
 decreasing_by all_goals (simp only [h, List.length_take, List.length_drop, List.length_cons]; omega)
 @[simp, grind =] def Data.Array.length {A : Type} (xs : List A) : Int32 := Int32.ofNat xs.length
+@[simp, grind =] theorem js.ofNat_add (a b : Nat) : Int32.ofNat (a + b) = Int32.ofNat a + Int32.ofNat b :=
+  Int32.ofNat_add a b
+@[simp, grind =] theorem js.length_filter_add_not {A : Type} (p : A → Bool) (xs : List A) :
+    (xs.filter p).length + (xs.filter (fun x => !p x)).length = xs.length := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih => cases hp : p x <;> simp [hp] <;> omega
+@[simp, grind =] theorem js.length_filter_not_add {A : Type} (p : A → Bool) (xs : List A) :
+    (xs.filter (fun x => !p x)).length + (xs.filter p).length = xs.length := by
+  rw [Nat.add_comm]; exact js.length_filter_add_not p xs
+@[simp, grind =] theorem js.length_filter_add_not_int32 {A : Type} (p : A → Bool) (xs : List A) :
+    Int32.ofNat (xs.filter p).length + Int32.ofNat (xs.filter (fun x => !p x)).length = Int32.ofNat xs.length := by
+  rw [← Int32.ofNat_add, js.length_filter_add_not]
+@[simp, grind =] theorem js.length_filter_not_add_int32 {A : Type} (p : A → Bool) (xs : List A) :
+    Int32.ofNat (xs.filter (fun x => !p x)).length + Int32.ofNat (xs.filter p).length = Int32.ofNat xs.length := by
+  rw [← Int32.ofNat_add, js.length_filter_not_add]
 @[simp, grind =] def Data.Array.index {A : Type} (xs : List A) (i : Int32) : Data.Maybe.Maybe A := if i < 0 then Nothing else js.maybe xs[i.toInt.toNat]?
 @[simp, grind =] def Data.Array.insertAt {A : Type} (i : Int32) (x : A) (xs : List A) : Data.Maybe.Maybe (List A) :=
   if i < 0 ∨ xs.length < i.toInt.toNat then Nothing else Just (xs.take i.toInt.toNat ++ x :: xs.drop i.toInt.toNat)
@@ -391,6 +416,49 @@ end
     | Just y => .Cons y (Data.List.mapMaybe f xs)
 theorem js.filter_size {A : Type} [SizeOf A] (p : A → Bool) (xs : Data.List.Types.List A) : sizeOf (Data.List.filter p xs) ≤ sizeOf xs := by
   induction xs <;> grind [Data.List.Types.List.Cons.sizeOf_spec]
+section
+variable {A B C : Type}
+@[simp, grind =] theorem js.listMap_id (xs : Data.List.Types.List A) :
+    Data.List.Types.listMap (fun x => x) xs = xs := by
+  induction xs with
+  | Nil => rfl
+  | Cons x xs ih => simp [ih]
+@[simp, grind =] theorem js.listMap_comp (f : B → C) (g : A → B) (xs : Data.List.Types.List A) :
+    Data.List.Types.listMap f (Data.List.Types.listMap g xs) = Data.List.Types.listMap (fun x => f (g x)) xs := by
+  induction xs with
+  | Nil => rfl
+  | Cons x xs ih => simp [ih]
+@[simp, grind =] theorem js.listMap_length (f : A → B) (xs : Data.List.Types.List A) :
+    Data.List.length (Data.List.Types.listMap f xs) = Data.List.length xs := by
+  induction xs with
+  | Nil => rfl
+  | Cons x xs ih => simp [ih]
+@[simp, grind =] theorem js.listFilter_true (xs : Data.List.Types.List A) :
+    Data.List.filter (fun _ => true) xs = xs := by
+  induction xs with
+  | Nil => rfl
+  | Cons x xs ih => simp [ih]
+@[simp, grind =] theorem js.listFilter_false (xs : Data.List.Types.List A) :
+    Data.List.filter (fun _ => false) xs = .Nil := by
+  induction xs with
+  | Nil => rfl
+  | Cons x xs ih => simp [ih]
+@[simp, grind =] theorem js.listFilter_filter (p q : A → Bool) (xs : Data.List.Types.List A) :
+    Data.List.filter p (Data.List.filter q xs) = Data.List.filter (fun x => q x && p x) xs := by
+  induction xs with
+  | Nil => rfl
+  | Cons x xs ih => cases hq : q x <;> cases hp : p x <;> simp [hq, hp, ih]
+@[simp, grind =] theorem js.listMapMaybe_nothing (xs : Data.List.Types.List A) :
+    Data.List.mapMaybe (fun _ => (Nothing : Data.Maybe.Maybe B)) xs = .Nil := by
+  induction xs with
+  | Nil => rfl
+  | Cons x xs ih => simp [ih]
+@[simp] theorem js.listMapMaybe_just (f : A → B) (xs : Data.List.Types.List A) :
+    Data.List.mapMaybe (fun x => Just (f x)) xs = Data.List.Types.listMap f xs := by
+  induction xs with
+  | Nil => rfl
+  | Cons x xs ih => simp [ih]
+end
 
 -- Text
 
@@ -437,6 +505,11 @@ theorem js.filter_size {A : Type} [SizeOf A] (p : A → Bool) (xs : Data.List.Ty
   | [] => []
   | [part] => part
   | part :: parts => part ++ sep ++ Data.String.Common.joinWith sep parts
+@[simp, grind =] theorem js.joinWith_empty (parts : List Str) :
+    Data.String.Common.joinWith [] parts = parts.flatten := by
+  induction parts with
+  | nil => rfl
+  | cons part parts ih => cases parts <;> simp [ih]
 -- A `$` in a replacement can mean something else.
 opaque js.replaceSpecial : Bool → Str → Str → Str → Str
 @[simp, grind =] def Data.String.Common.replace (p r s : Str) : Str :=
@@ -455,6 +528,42 @@ opaque js.replaceSpecial : Bool → Str → Str → Str → Str
 @[simp, grind =] def js.isSpace (c : UInt16) : Bool :=
   (9 ≤ c && c ≤ 13) || c == 32 || c == 160 || c == 0x1680 || (0x2000 ≤ c && c ≤ 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
 @[simp, grind =] def Data.String.Common.trim (s : Str) : Str := ((s.dropWhile js.isSpace).reverse.dropWhile js.isSpace).reverse
+theorem js.dropWhile_idem {A : Type} (p : A → Bool) (xs : List A) :
+    (xs.dropWhile p).dropWhile p = xs.dropWhile p := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.dropWhile_cons]
+    split
+    · exact ih
+    · simp_all [List.dropWhile_cons]
+theorem js.dropWhile_head_false {A : Type} (p : A → Bool) (xs : List A) {c : A} {rest : List A}
+    (h : xs.dropWhile p = c :: rest) : p c = false := by
+  induction xs with
+  | nil => simp at h
+  | cons x xs ih =>
+    simp only [List.dropWhile_cons] at h
+    cases hp : p x <;> simp [hp] at h
+    · exact h.1 ▸ hp
+    · exact ih h
+theorem js.dropWhile_reverse_dropWhile {A : Type} (p : A → Bool) (xs : List A) :
+    ((xs.dropWhile p).reverse.dropWhile p).reverse.dropWhile p = ((xs.dropWhile p).reverse.dropWhile p).reverse := by
+  cases h : xs.dropWhile p with
+  | nil => rfl
+  | cons c rest =>
+    have hc : p c = false := js.dropWhile_head_false p xs h
+    have hrev : (c :: rest).reverse.dropWhile p = rest.reverse.dropWhile p ++ [c] := by
+      rw [List.reverse_cons, List.dropWhile_append]
+      split
+      · simp [List.isEmpty_iff.mp ‹_›, hc]
+      · rfl
+    rw [hrev, List.reverse_append, List.reverse_singleton, List.singleton_append, List.dropWhile_cons, hc]
+    rfl
+@[simp, grind =] theorem js.trim_trim (s : Str) :
+    Data.String.Common.trim (Data.String.Common.trim s) = Data.String.Common.trim s := by
+  simp only [Data.String.Common.trim]
+  congr 1
+  rw [js.dropWhile_reverse_dropWhile js.isSpace s, List.reverse_reverse, js.dropWhile_idem]
 -- Text as whole characters, where one can take two code units.
 @[simp, grind =] def js.isPair (a b : UInt16) : Bool := 0xD800 ≤ a && a ≤ 0xDBFF && 0xDC00 ≤ b && b ≤ 0xDFFF
 @[simp, grind =] def js.points (s : Str) : List Str := match s with

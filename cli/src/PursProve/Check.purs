@@ -48,8 +48,8 @@ judge header theorems output stdout = case traverse (decodeJson <=< parseJson) (
     let
       before = length header
       locOf m = _.loc <$> index output.lines (m.pos.line - before - 1)
-      isSound i = maybe false (standardAxioms <<< _.data) (find (\m -> m.pos.line == before + length output.lines + 1 + i && m.severity == "information") messages)
-      { yes, no } = partition _.sound (mapWithIndex (\i loc -> { loc, sound: isSound i }) (accepted theorems output))
+      isSound i name = maybe false (standardAxioms name <<< _.data) (find (\m -> m.pos.line == before + length output.lines + 1 + i && m.severity == "information") messages)
+      { yes, no } = partition _.sound (mapWithIndex (\i loc -> { loc, sound: isSound i loc.name }) (accepted theorems output))
       rawErrors = filter (\m -> m.severity == "error") messages
       -- A definition that Lean refuses is unknown wherever it is used.
       errors = filter (\m -> not (contains (Pattern "Unknown") m.data && contains (Pattern "«PS-»") m.data && any (\e -> e.pos.line < m.pos.line) rawErrors)) rawErrors
@@ -66,8 +66,14 @@ judge header theorems output stdout = case traverse (decodeJson <=< parseJson) (
         }
       else Left ("Lean rejected the translation. This is a bug in purs-prove:\n" <> joinWith "\n" (map _.data stray))
 
-standardAxioms :: String -> Boolean
-standardAxioms = isJust <<< match (unsafeRegex "^'[^\\n]+' (?:does not depend on any axioms|depends on axioms: \\[(?:propext|Quot\\.sound|Classical\\.choice)(?:,\\s*(?:propext|Quot\\.sound|Classical\\.choice))*\\])$" noFlags)
+-- | Whether this says that the theorem rests on nothing else.
+standardAxioms :: QName -> String -> Boolean
+standardAxioms name text = case stripPrefix (Pattern ("'" <> plain (globalName name) <> "' ")) (plain text) of
+  Just rest -> isJust (match (unsafeRegex "^(?:does not depend on any axioms|depends on axioms: \\[(?:propext|Quot\\.sound|Classical\\.choice)(?:,\\s*(?:propext|Quot\\.sound|Classical\\.choice))*\\])$" noFlags) rest)
+  Nothing -> false
+  where
+  -- Lean only quotes the parts of a name that need it.
+  plain = replace (everywhere "[«»]") ""
 
 -- | Lean's words for the failures that come from recursion, and plain names in goals.
 explain :: String -> String
@@ -81,11 +87,31 @@ explain text = message
     | otherwise = plainNames (maybe text ("not proved. What is left to show:\n" <> _) (stripPrefix (Pattern "unsolved goals\n") text))
 
 plainNames :: String -> String
-plainNames = replaceAll (Pattern "_root_.") (Replacement "")
-  <<< replace (everywhere "[«»]") ""
-  -- Lean leaves out the start of names from the module at hand.
-  <<< replace (everywhere "\\b(?!Int32\\.|UInt16\\.)(?:[A-Z][A-Za-z0-9_']*\\.)+(?=[A-Za-z_«])") ""
-  <<< replace (everywhere "«PS-»\\.(?:(?:«[^»]*»|[A-Za-z0-9_']+)\\.)*(«[^»]*»|[A-Za-z0-9_'✝]+)") "$1"
+plainNames =
+  -- Clean internal record constructor syntax before generic prefix stripping removes the record shape.
+  replace (everywhere "(?:«PS-»\\.)?«?(\\{[^»}]*\\})»?\\.mk\\b") "$1"
+    >>> replace (everywhere "(?:«PS-»\\.)?«?Proof»?\\.«?equals»?\\b") "(===)"
+    >>> replace (everywhere "(?:«PS-»\\.)?«?Proof»?\\.«?implies»?\\b") "(==>)"
+    >>> replace (everywhere "(?:«PS-»\\.)?«?Proof»?\\.«?holds»?\\b") "holds"
+    >>> replace (everywhere "«PS-»\\.(?:(?:«[^»]*»|[A-Za-z0-9_']+)\\.)*(«[^»]*»|[A-Za-z0-9_'✝]+)") "$1"
+    -- Simplify specialized instance names like `«lessThan.Data.Ord.ordInt»` before stripping module prefixes.
+    >>> replace (everywhere "«([a-z][A-Za-z0-9_']*)\\.(?:[A-Z][A-Za-z0-9_']*\\.)+[a-z][A-Za-z0-9_']*»") "$1"
+    -- Lean leaves out the start of names from the module at hand.
+    >>> replace (everywhere "\\b(?!Int32\\.|UInt16\\.)(?:[A-Z][A-Za-z0-9_']*\\.)+(?=[A-Za-z_«])") ""
+    >>> replace (everywhere "[«»]") ""
+    >>> replaceAll (Pattern "_root_.") (Replacement "")
+    >>> replace (everywhere "\\b([A-Z][A-Za-z0-9_']*)\\$Dict\\b") "$1"
+    >>> replace (everywhere "\\beq(?:Int|Number|Boolean|String|Char)Impl\\b") "(==)"
+    >>> replace (everywhere "\\bboolNot\\b") "not"
+    >>> replace (everywhere "\\bboolConj\\b") "(&&)"
+    >>> replace (everywhere "\\bboolDisj\\b") "(||)"
+    >>> replace (everywhere "\\b(?:int|num)Add\\b") "(+)"
+    >>> replace (everywhere "\\b(?:int|num)Sub\\b") "(-)"
+    >>> replace (everywhere "\\b(?:int|num)Mul\\b") "(*)"
+    >>> replace (everywhere "\\b(?:int|num)Div\\b") "(/)"
+    >>> replace (everywhere "\\bintMod\\b") "mod"
+    >>> replace (everywhere "\\bconcat(?:String|Array)\\b") "(<>)"
+    >>> replace (everywhere "\\barrayMap\\b") "map"
 
 everywhere :: String -> Regex
 everywhere pattern = unsafeRegex pattern global

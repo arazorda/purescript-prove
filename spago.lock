@@ -197,11 +197,34 @@
         "core": {
           "dependencies": [
             "aff",
+            "arrays",
             "effect",
             "either",
             "exceptions",
+            "maybe",
             "prelude",
             "prove-aff",
+            "refs"
+          ]
+        },
+        "test": {
+          "dependencies": []
+        }
+      },
+      "prove-queue": {
+        "path": "packages/prove-queue",
+        "core": {
+          "dependencies": [
+            "aff",
+            "arrays",
+            "datetime",
+            "effect",
+            "integers",
+            "maybe",
+            "ordered-collections",
+            "prelude",
+            "prove-aff",
+            "prove-network",
             "refs"
           ]
         },
@@ -243,6 +266,7 @@
             "prove-database",
             "prove-machine",
             "prove-network",
+            "prove-queue",
             "prove-turso",
             "random",
             "refs",

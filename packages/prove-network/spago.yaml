@@ -3,9 +3,11 @@ package:
   description: Check programs in processes that crash, and ask each other over a network
   dependencies:
     - aff
+    - arrays
     - effect
     - either
     - exceptions
+    - maybe
     - prelude
     - prove-aff
     - refs
