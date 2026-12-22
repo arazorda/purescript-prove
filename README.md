@@ -256,6 +256,8 @@ JavaScript that could keep something, such as a database driver, it tries every 
 all and says so. That can be a thousand times as many, so keep what a check needs in modules
 without such JavaScript.
 
+If you ship what `purs-backend-es` makes, [run checks on that](#purs-backend-es).
+
 See [Accounts.Checks](examples/src/Accounts/Checks.purs) and
 [Suggestions.Checks](examples/src/Suggestions/Checks.purs).
 
@@ -403,6 +405,26 @@ runs, the same ones each time unless you change `--seed`. If nothing goes wrong,
 `SAMPLED` and doesn't fail. This finds bugs that take many steps to get to, but says nothing
 about what it hasn't tried.
 
+## purs-backend-es
+
+Checks run the JavaScript that `purs` makes. If you ship what
+[`purs-backend-es`](https://github.com/aristanetworks/purescript-backend-optimizer) makes, have it
+in your project and run them on that:
+
+```sh
+npx purs-prove --backend-es
+```
+
+It makes its own copy in `.purs-prove`, only of the modules that the checks need. If your build
+passes `--int-tags` or `--directives FILE` to it, pass them here too, so that this is the same
+JavaScript as yours. Theorems are proved about the code as it was before.
+
+What a `Ref` does ends up where it is used, so it is watched there, and checks try the same orders
+as without this. They try every order, and say so, if
+
+- it isn't version 1.4.3, the one that this is tested with
+- a check uses `toEffect` of `Control.Monad.ST.Global`, as nothing is left of that afterwards
+
 ## What works
 
 - Data types, records, type classes, pattern matching, and recursion, also in local functions
@@ -446,8 +468,11 @@ A theorem that reaches one of these fails and says why:
   every order in it and in a real Postgres
 - That foreign functions have the type they claim, and are pure unless they are effects.
   An `Error` that isn't a JavaScript error breaks this
-- The PureScript compiler, and Lean's checker. If you ship what `purs-backend-es` makes of your
-  code, that too, as checks run what `purs` does
+- The PureScript compiler, and Lean's checker. With `--backend-es`, checks run what
+  `purs-backend-es` made, mistakes included. For theorems you trust it, and without that option for
+  checks too
+- That we know all that `purs-backend-es` 1.4.3 puts elsewhere and that can change: `Ref` and `ST`.
+  The tests run the same checks and random programs on what both compilers make
 - That the program has enough stack and memory
 
 ## Development

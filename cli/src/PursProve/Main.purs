@@ -43,7 +43,7 @@ import PursProve.Lean (prove)
 import PursProve.Run (fail, run)
 import PursProve.Translate (theoremsIn)
 
-type Options = { output :: String, package :: Maybe String, modules :: Array String, limits :: Limits }
+type Options = { output :: String, package :: Maybe String, modules :: Array String, backend :: Maybe (Array String), limits :: Limits }
 
 usage :: String
 usage =
@@ -60,6 +60,9 @@ Exits with 1 if any of them fails.
   --samples N    If that isn't all of them, also try N runs at random, and don't
                  fail if nothing is wrong with those
   --seed N       Start from another number for other random runs (default: 1)
+  --backend-es   Run checks on what `purs-backend-es` makes of the project
+  --int-tags, --directives FILE
+                 The same, and tells it this
   --help         Show this text"""
 
 main :: Effect Unit
@@ -71,7 +74,7 @@ main = do
   finish = case _ of
     Left e -> Console.error (message e) *> Process.exit' 2
     Right ok -> unless ok (Process.exit' 1)
-  defaults = { output: ".purs-prove/output", package: Nothing, modules: [], limits: { orders: 100000, states: 1000000, samples: 0, seed: 1 } }
+  defaults = { output: ".purs-prove/output", package: Nothing, modules: [], backend: Nothing, limits: { orders: 100000, states: 1000000, samples: 0, seed: 1 } }
 
 parse :: Options -> List String -> Maybe Options
 parse options = case _ of
@@ -82,8 +85,13 @@ parse options = case _ of
   "--states" : n : rest | Just states <- Int.fromString n -> parse options { limits { states = states } } rest
   "--samples" : n : rest | Just samples <- Int.fromString n -> parse options { limits { samples = samples } } rest
   "--seed" : n : rest | Just seed <- Int.fromString n -> parse options { limits { seed = seed } } rest
+  "--backend-es" : rest -> parse (tell []) rest
+  "--int-tags" : rest -> parse (tell [ "--int-tags" ]) rest
+  "--directives" : file : rest -> parse (tell [ "--directives", file ]) rest
   name : rest | isNothing (stripPrefix (Pattern "-") name) -> parse options { modules = snoc options.modules name } rest
   _ -> Nothing
+  where
+  tell args = options { backend = Just (fromMaybe [] options.backend <> args) }
 
 check :: Options -> Aff Boolean
 check options = do
@@ -95,7 +103,7 @@ check options = do
   when (null theorems && null checks) (fail "No theorems or checks found")
   { report, verdicts } <- sequential $ { report: _, verdicts: _ }
     <$> parallel (if null theorems then mempty else prove (options.output <> "/.prove") modules theorems)
-    <*> parallel (if null checks then mempty else explore options.output options.limits checks)
+    <*> parallel (if null checks then mempty else explore options.output options.backend options.limits checks)
   let { ok, text } = render report verdicts
   log text
   pure ok

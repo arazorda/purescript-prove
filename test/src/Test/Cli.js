@@ -1,7 +1,11 @@
-import { globSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-export const modulesIn = (folder) => () => globSync("**/*.purs", { cwd: folder }).map((file) => file.slice(0, -5).replaceAll("/", "."));
+export const modulesIn = (folder) => () =>
+  globSync("**/*.purs", { cwd: folder }).map((file) => ({
+    name: file.slice(0, -5).replaceAll("/", "."),
+    checks: /^import Proof\.(Concurrent|Machine) /m.test(readFileSync(resolve(folder, file), "utf8")),
+  }));
 
 export const falseIn = (folder) => (names) => async () => {
   const found = [];

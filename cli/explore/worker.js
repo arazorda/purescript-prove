@@ -2,7 +2,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { message } from "./common.js";
 
-const { url, name, kind, options } = workerData;
+const { url, name, kind, unknown, options } = workerData;
 
 const inEveryState = async () => (await import(url))[name](options)();
 
@@ -11,8 +11,9 @@ const inEveryOrder = async () => {
   const { explore } = await import("./orders.js");
   const { unwatched } = await import("./watch.js");
   const test = (await import(url))[name];
-  const result = await explore(test, { ...options, skip: unwatched.length === 0 });
-  if (unwatched.length > 0) result.text += `\n\nOrders that make no difference count too, because of the JavaScript in ${unwatched.join(", ")}`;
+  const reasons = [...(unwatched.length > 0 ? [`the JavaScript in ${unwatched.join(", ")}`] : []), ...unknown];
+  const result = await explore(test, { ...options, skip: reasons.length === 0 });
+  if (reasons.length > 0) result.text += `\n\nOrders that make no difference count too, because of ${reasons.join(" and ")}`;
   return result;
 };
 

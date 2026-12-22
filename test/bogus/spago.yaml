@@ -22,6 +22,7 @@ package:
     - prove-machine
     - prove-network
     - refs
+    - st
     - strings
     - transformers
     - unsafe-coerce

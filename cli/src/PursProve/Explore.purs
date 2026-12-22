@@ -52,9 +52,11 @@ checksIn { core, docs } = Map.toUnfoldable docs.values # mapMaybe \(Tuple name t
     _ -> Nothing
   posOf name = maybe noPos _.pos (find (\b -> b.name == name) (concatMap _.binds core.groups))
 
-explore :: String -> Limits -> Array Check -> Aff (Array { loc :: Loc, verdict :: Verdict })
-explore output { orders, states, samples, seed } checks = do
-  result <- run "node" [ cliFolder <> "explore/main.js", stringify (encodeJson { output, samples, seed, checks: map request checks }) ]
+-- | On what `purs` made, or on what `purs-backend-es` makes of that when told these arguments.
+explore :: String -> Maybe (Array String) -> Limits -> Array Check -> Aff (Array { loc :: Loc, verdict :: Verdict })
+explore output backend { orders, states, samples, seed } checks = do
+  result <- run "node" [ cliFolder <> "explore/main.js", stringify (encodeJson { output, backend, samples, seed, checks: map request checks }) ]
+  when (result.status /= 0) (fail ("The checks didn't run\n" <> result.stderr))
   case decodeJson =<< parseJson result.stdout of
     Right results -> pure (zipWith (\{ loc } r -> { loc, verdict: verdict r }) checks results)
     Left e -> fail ("The checks didn't run\n" <> result.stderr <> printJsonDecodeError e)

@@ -45,7 +45,7 @@ class Run {
   // What the last step touched, and what the conditions read.
   touched = new Map();
   watched = new Map();
-  cells = 0;
+  cells = new Map();
   // Steps that need no trying until something clashes with them, and what they touch.
   asleep = new Map();
 
@@ -63,9 +63,13 @@ class Run {
   }
 
   // Has a name that is the same when the steps before come in another order. If two get the
-  // same name, that only means that fewer steps are left out.
-  cell() {
-    return `${this.last?.id} ${this.cells++}`;
+  // same name, that only means that fewer steps are left out. Each place in the code counts
+  // for itself, as some code only runs the first time, and what it makes may only look like
+  // a `Ref`.
+  cell(place = "") {
+    const nth = this.cells.get(place) ?? 0;
+    this.cells.set(place, nth + 1);
+    return `${this.last?.id} ${place} ${nth}`;
   }
 
   touch(cell, writes) {
@@ -105,7 +109,7 @@ class Run {
 
   fire(event) {
     this.touched = new Map();
-    this.cells = 0;
+    this.cells = new Map();
     this.remove(event.id);
     if (event.kind === "quiet") this.touch(EVERYTHING, true);
     this.story.push({ event });
@@ -194,6 +198,8 @@ const UNREPEATABLE =
 const TRIED = "goes on like another order";
 
 let current = new Run([]);
+// The cell of each `Ref`.
+const refs = new WeakMap();
 // How many handles Node has open when nothing is going on.
 let quiet = 0;
 
@@ -238,8 +244,22 @@ globalThis[Symbol.for("purs-prove.explorer")] = {
     const id = run.add({ kind: "step", label: name, run: done });
     return () => run.remove(id);
   },
-  cell: () => current.cell(),
+  cell: (place) => current.cell(place),
   touch: (cell, writes) => current.touch(cell, writes),
+  // These take what is, or may be, a `Ref`, and give it back.
+  made(ref, place) {
+    refs.set(ref, current.cell(place));
+    return ref;
+  },
+  read(ref) {
+    const cell = refs.get(ref);
+    if (cell !== undefined) current.touch(cell, false);
+    return ref;
+  },
+  write(ref) {
+    current.touch(refs.get(ref) ?? EVERYTHING, true);
+    return ref;
+  },
   untilQuiet(done) {
     current.add({ kind: "quiet", label: "nothing else happens", run: done });
   },

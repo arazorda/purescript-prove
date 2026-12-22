@@ -1,8 +1,10 @@
 // Has the JavaScript that keeps something between two steps say when it reads or writes it,
 // so that orders.js knows which steps make no difference to each other.
 import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+import { isFromBackend } from "./backend.js";
+import { watchRefs } from "./refs.js";
 
-const read = "$.touch(CELL, false); ";
 const write = "$.touch(CELL, true); ";
 // Puts something before or after each place that looks like this. The number is how many
 // there are.
@@ -11,13 +13,6 @@ const after = (code, n, place) => [place, n, (found) => found + code];
 const on = (cell, ...edits) => edits.map(([place, n, edit]) => [place, n, (found) => edit(found).replaceAll("CELL", cell)]);
 
 const edits = {
-  "Effect.Ref": on(
-    "ref.cell",
-    after(", cell: $.cell()", 2, /\{ value: \w+/g),
-    before(read, 1, /return ref\.value;/g),
-    before(write, 1, /var t = f\(ref\.value\);/g),
-    before(write, 1, /ref\.value = val;/g),
-  ),
   "Effect.AVar": on(
     "avar.cell",
     before("this.cell = $.cell(); ", 1, /this\.draining = false;/g),
@@ -80,23 +75,47 @@ const harmless = new Set(
 // The modules that may keep something nobody watches.
 export const unwatched = [];
 
-const watch = (source, edits) => {
+const edited = (source, edits) => {
   let known = true;
   for (const [place, n, edit] of edits) {
     if (source.match(place)?.length !== n) known = false;
     source = source.replace(place, edit);
   }
-  return known && `const $ = globalThis[Symbol.for("purs-prove.explorer")];\n${source}`;
+  return known && source;
+};
+
+const folders = new Map();
+const fromBackend = (url) => {
+  const folder = new URL("..", url).href;
+  if (!folders.has(folder)) folders.set(folder, isFromBackend(fileURLToPath(folder)));
+  return folders.get(folder);
+};
+
+// Nothing if there is nothing to watch, and otherwise how to change the source for that.
+const watching = (url) => {
+  const [module, file] = url.split("/").slice(-2);
+  const byEdits = (source) => edits[module] && edited(source, edits[module]);
+  const byRefs = (options) => (source) => watchRefs(source, module, options);
+  if (file === "foreign.js") {
+    if (module === "Effect.Ref") return byRefs();
+    // What `ST` has as a `Ref` looks the same after `purs-backend-es`.
+    if (module === "Control.Monad.ST.Internal" && fromBackend(url)) return byRefs();
+    return harmless.has(module) ? undefined : byEdits;
+  }
+  if (file !== "index.js") return;
+  // The objects are those of `ST`. For what of that lasts, see backend.js.
+  if (fromBackend(url)) return byRefs({ objects: true });
+  return module === "Control.Monad.ST.Global" ? byEdits : undefined;
 };
 
 registerHooks({
   load(url, context, next) {
     const loaded = next(url, context);
-    const [module, file] = url.split("/").slice(-2);
-    if (!(file === "foreign.js" ? !harmless.has(module) : module === "Control.Monad.ST.Global")) return loaded;
-    const source = edits[module] && watch(String(loaded.source), edits[module]);
-    if (source) return { ...loaded, source };
-    unwatched.push(module);
+    const watch = watching(url);
+    if (!watch) return loaded;
+    const source = watch(String(loaded.source));
+    if (source) return { ...loaded, source: `const $ = globalThis[Symbol.for("purs-prove.explorer")];\n${source}` };
+    unwatched.push(url.split("/").at(-2));
     return loaded;
   },
 });
