@@ -62,4 +62,5 @@ main = report do
   where
   isInsertIfNew = case _ of
     InsertIfNew _ -> true
+    Savepoint body -> any isInsertIfNew body
     _ -> false

@@ -15,7 +15,7 @@ import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..), fst, snd)
 import Effect (Effect)
 import Effect.Aff (Aff, bracket)
-import Test.Turso.Cases (Batch, Case, Statement(..), end, reads, startItems, startLines)
+import Test.Turso.Cases (Batch, Case, Statement(..), end, reads, startItems, startLines, startNotes, startTags)
 
 type Server = { url :: String, stop :: Effect (Promise Unit) }
 
@@ -34,12 +34,19 @@ withServer use = bracket (toAffE startServer) (\{ stop } -> toAffE stop) \{ url 
   _ <- run url
     [ [ "create table items (id integer primary key, u int unique, v int unique, n int not null constraint low check (n >= 1) constraint nonzero check (n <> 0) constraint high check (n <= 4))"
       , "create table lines (id integer primary key, item int references items (id), n int not null)"
+      , "create table tags (id integer primary key, item int not null references items (id) on delete cascade, label int not null)"
+      , "create table notes (id integer primary key, item int references items (id) on delete set null, n int not null)"
       ]
     ]
   use url
 
 reset :: Array String
-reset = [ "delete from lines", "delete from items" ] <> map (sql <<< InsertItem) startItems <> map (sql <<< InsertLine) startLines
+reset =
+  [ "delete from lines", "delete from tags", "delete from notes", "delete from items" ]
+    <> map (sql <<< InsertItem) startItems
+    <> map (sql <<< InsertLine) startLines
+    <> map (sql <<< InsertTag) startTags
+    <> map (sql <<< InsertNote) startNotes
 
 -- | How a case ends for every order of its batches.
 endsIn :: String -> Case -> Aff (Set String)
@@ -60,7 +67,7 @@ allAtOnce url programs = do
   ended logs <$> run url [ left ]
 
 left :: Array String
-left = map sql [ Items, Lines ]
+left = map sql [ Items, Lines, Tags, Notes ]
 
 ended :: Array (Array String) -> Array Result -> String
 ended logs results = end logs (map (rows <<< _.rows) (concat (map _.results results)))
@@ -87,18 +94,28 @@ sql :: Statement -> String
 sql = case _ of
   Items -> "select id, u, v, n from items"
   Lines -> "select id, item, n from lines"
+  Tags -> "select id, item, label from tags"
+  Notes -> "select id, item, n from notes"
   InsertItem row -> item row
+  InsertItemReturning row -> item row <> " returning id, u, v, n"
   InsertItemIfNew row -> item row <> ifNew
+  UpsertItem row delta -> item row <> " on conflict (id) do update set n = items.n + " <> show delta
+  UpsertItemByU row -> item row <> " on conflict (u) do update set n = excluded.n, v = excluded.v"
   InsertLine row -> line row
   InsertLineIfNew row -> line row <> ifNew
+  InsertTag row -> tag row
+  InsertNote row -> note row
   InsertLines n -> linesFor n
   InsertLinesIfNew n -> linesFor n <> ifNew
+  UpsertLines n -> linesFor n <> " on conflict (id) do update set item = excluded.item, n = lines.n + excluded.n"
   Add { from, more } -> "update items set n = n + " <> show more <> " where n >= " <> show from
   SetU id u -> "update items set u = " <> nullable u <> " where id = " <> show id
   SetBoth id new -> "update items set u = " <> show new <> ", v = " <> show new <> " where id = " <> show id
   SetItem id to -> "update lines set item = " <> nullable to <> " where id = " <> show id
+  BumpItemReturning id more -> "update items set n = n + " <> show more <> " where id = " <> show id <> " returning id, u, v, n"
   AddLines -> "update items set n = n + (select count(*) from lines where item = items.id) where id in (select item from lines)"
   DeleteItem id -> "delete from items where id = " <> show id
+  DeleteItemReturning id -> "delete from items where id = " <> show id <> " returning id, u, v, n"
   DeleteLines n -> "delete from lines where n = " <> show n
   DeleteLinesOf n -> "delete from lines where item in (select id from items where n = " <> show n <> ")"
   where
@@ -106,4 +123,6 @@ sql = case _ of
   nullable = maybe "null" show
   item { id, u, v, n } = "insert into items values (" <> joinWith ", " [ show id, nullable u, nullable v, show n ] <> ")"
   line { id, item: of', n } = "insert into lines values (" <> joinWith ", " [ show id, nullable of', show n ] <> ")"
+  tag { id, item: of', label } = "insert into tags values (" <> joinWith ", " [ show id, show of', show label ] <> ")"
+  note { id, item: of', n } = "insert into notes values (" <> joinWith ", " [ show id, nullable of', show n ] <> ")"
   linesFor n = "insert into lines select id, id, n from items where n = " <> show n <> " order by id"

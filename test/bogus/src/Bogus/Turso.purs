@@ -10,7 +10,7 @@ import Effect.Class (liftEffect)
 import Effect.Ref as Ref
 import Proof.Concurrent (EveryOrder, everyOrder, untilQuiet)
 import Proof.Network (crash, newProcess, start)
-import Proof.Turso (Database, Table, batch, check, from, insert, mayLoseAnswers, newDatabase, rows, select, table, unique, update, updateFrom)
+import Proof.Turso (Database, Table, batch, check, delete, from, insert, mayLoseAnswers, newDatabase, onDeleteCascade, rows, select, table, unique, update, updateFrom, upsert)
 
 type Item = { id :: Int, stock :: Int }
 type Order = { id :: Int, waiting :: Boolean }
@@ -126,3 +126,20 @@ startsBroken = everyOrder do
   db <- newDatabase
   _ <- table db [ check "in_stock" \i -> i.stock >= 0 ] [ { id: 1, stock: -1 } ]
   pure true
+
+-- | Deleting a parent with `onDeleteCascade` removes its child rows too.
+cascadeRemovesChildren :: EveryOrder
+cascadeRemovesChildren = everyOrder do
+  db <- newDatabase
+  items <- table db [ unique "items.id" _.id ] [ { id: 1, stock: 5 } ]
+  orders <- table db [ onDeleteCascade _.item items _.id, unique "orders.id" _.id ] [ { id: 1, item: 1 } ]
+  _ <- batch db "remove item" (delete items (\i -> i.id == 1))
+  liftEffect (rows orders) <#> \all -> length all == 1
+
+-- | Ignoring the `Either Violation` from an `upsert` that violates a `CHECK` constraint hides a failed write.
+upsertViolatesCheck :: EveryOrder
+upsertViolatesCheck = everyOrder do
+  db <- newDatabase
+  items <- table db [ check "in_stock" \i -> i.stock >= 0, unique "items.id" _.id ] [ { id: 1, stock: 0 } ]
+  _ <- batch db "decrement" (upsert items "items.id" { id: 1, stock: 0 } \i -> i { stock = i.stock - 1 })
+  liftEffect (rows items) <#> (_ == [ { id: 1, stock: -1 } ])

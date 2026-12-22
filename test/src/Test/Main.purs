@@ -17,6 +17,7 @@ main = report do
     , plain "Test.Cli"
     , plain "Test.Database"
     , plain "Test.Turso"
+    , exploring "Test.Queue"
     , plain "Test.Backend"
     , models
     , exploring "Test.Skipping"

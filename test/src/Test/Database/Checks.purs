@@ -3,9 +3,10 @@ module Test.Database.Checks where
 
 import Prelude
 
-import Control.Parallel (parSequence_, parallel, sequential)
-import Data.Array (null)
+import Control.Parallel (parSequence_, parTraverse_, parallel, sequential)
+import Data.Array (all, length, null)
 import Data.Either (Either(..), isRight)
+import Data.Foldable (for_, sum)
 import Data.String (Pattern(..), contains)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -14,8 +15,9 @@ import Effect.Aff.AVar as AVar
 import Effect.Class (liftEffect)
 import Effect.Exception (message)
 import Effect.Ref as Ref
-import Proof.Concurrent (anyTime, everyOrder)
-import Proof.Database (Isolation(..), delete, insert, insertIfNew, newDatabase, select, selectForUpdate, table, transaction)
+import Proof.Concurrent (anyTime, everyOrder, untilQuiet)
+import Proof.Database (Isolation(..), delete, insert, insertIfNew, newDatabase, newDatabaseWith, rows, savepoint, select, selectForUpdate, selectForUpdateNoWait, selectForUpdateSkipLocked, table, transaction, unique, update, upsert, upsertOn)
+import Proof.Network (crash, newProcess, start)
 import Test.Explorer (explore)
 import Test.Report (equal, holds, report, test)
 
@@ -155,4 +157,111 @@ main = report do
       pure case res of
         Left e -> message e == "cancelled"
         Right _ -> false
+    equal text "checked" verdict
+
+  test "selectForUpdateSkipLocked lets concurrent workers claim distinct jobs" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      jobs <- table db "jobs" _.id [] [ { id: 1, done: false }, { id: 2, done: false } ]
+      claimed <- liftEffect (Ref.new 0)
+      let
+        worker1 = transaction db ReadCommitted \tx -> do
+          found <- selectForUpdateSkipLocked tx jobs (\j -> j.id == 1 && not j.done)
+          for_ found \job -> do
+            void (update tx jobs (\j -> j.id == job.id) _ { done = true })
+            liftEffect (Ref.modify_ (_ + 1) claimed)
+        worker2 = transaction db ReadCommitted \tx -> do
+          found <- selectForUpdateSkipLocked tx jobs (not <<< _.done)
+          for_ found \job -> do
+            void (update tx jobs (\j -> j.id == job.id) _ { done = true })
+            liftEffect (Ref.modify_ (_ + 1) claimed)
+      parSequence_ [ worker1, worker2 ]
+      saved <- liftEffect (rows jobs)
+      total <- liftEffect (Ref.read claimed)
+      pure (length saved == 2 && all _.done saved && total == 2)
+    equal text "checked" verdict
+
+  test "selectForUpdateNoWait fails immediately when another transaction holds the row" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      t <- table db "t" _.id [] [ { id: 1, n: 1 } ]
+      locked <- AVar.empty
+      checked <- AVar.empty
+      Tuple _ res <- sequential $ Tuple
+        <$> parallel (transaction db ReadCommitted \tx -> void (selectForUpdate tx t (\r -> r.id == 1)) *> AVar.put unit locked *> AVar.take checked)
+        <*> parallel (AVar.take locked *> attempt (transaction db ReadCommitted \tx -> selectForUpdateNoWait tx t (\r -> r.id == 1)) <* AVar.put unit checked)
+      pure case res of
+        Left e -> message e == "could not obtain lock on row in relation \"t\""
+        Right _ -> false
+    equal text "checked" verdict
+
+  test "concurrent ReadCommitted upserts accumulate without lost updates" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      counters <- table db "counters" _.id [ unique _.name ] [ { id: 1, name: "hits", n: 0 } ]
+      parTraverse_
+        (\delta -> void (transaction db ReadCommitted \tx -> upsert tx counters { id: 1, name: "hits", n: delta } \old -> old { n = old.n + delta }))
+        [ 1, 10 ]
+      total <- liftEffect (sum <<< map _.n <$> rows counters)
+      pure (total == 11)
+    equal text "checked" verdict
+
+  test "upsertOn updates on secondary unique constraint" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      users <- table db "users" _.id [ unique _.email ] [ { id: 1, email: "a@b", visits: 1 } ]
+      res <- transaction db ReadCommitted \tx ->
+        upsertOn tx users (unique _.email) { id: 99, email: "a@b", visits: 1 } \old -> old { visits = old.visits + 1 }
+      saved <- liftEffect (rows users)
+      pure (res == { id: 1, email: "a@b", visits: 2 } && saved == [ { id: 1, email: "a@b", visits: 2 } ])
+    equal text "checked" verdict
+
+  test "nested savepoints roll back only failed inner changes and keep outer transaction usable" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      t <- table db "t" _.id [] [ { id: 1, n: 1 } ]
+      transaction db ReadCommitted \tx -> do
+        insert tx t { id: 2, n: 2 }
+        outer <- savepoint tx do
+          insert tx t { id: 3, n: 3 }
+          inner <- savepoint tx do
+            insert tx t { id: 4, n: 4 }
+            insert tx t { id: 1, n: 99 }
+          pure inner
+        case outer of
+          Right (Left _) -> insert tx t { id: 5, n: 5 }
+          _ -> pure unit
+      saved <- liftEffect (rows t)
+      pure (length saved == 4 && map _.id saved == [ 1, 2, 3, 5 ])
+    equal text "checked" verdict
+
+  test "newDatabaseWith enforces connection pool limit and detects starvation deadlock" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabaseWith { connections: 1 }
+      t <- table db "t" _.id [] [ { id: 1, n: 1 } ]
+      transaction db ReadCommitted \tx -> do
+        _ <- select tx t (const true)
+        transaction db ReadCommitted \inner -> void (select inner t (const true))
+      pure true
+    equal text "failed" verdict
+    holds text (contains (Pattern "never ends") text)
+
+  test "newDatabaseWith releases pooled connection when a process crashes" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabaseWith { connections: 1 }
+      t <- table db "t" _.id [] [ { id: 1, n: 1 } ]
+      worker <- newProcess "worker"
+      done <- liftEffect (Ref.new false)
+      start worker "work" do
+        transaction db ReadCommitted \tx -> do
+          void (selectForUpdate tx t (\r -> r.id == 1))
+          anyTime "slow work"
+      crash worker
+      transaction db ReadCommitted \tx -> do
+        void (update tx t (\r -> r.id == 1) _ { n = 2 })
+        liftEffect (Ref.write true done)
+      untilQuiet
+      finished <- liftEffect (Ref.read done)
+      saved <- liftEffect (rows t)
+      pure (finished && saved == [ { id: 1, n: 2 } ])
     equal text "checked" verdict

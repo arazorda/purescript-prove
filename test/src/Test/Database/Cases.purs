@@ -19,16 +19,21 @@ type Entry = { id :: Int, n :: Int }
 data Statement
   = Select Int
   | SelectForUpdate Int
+  | SelectForUpdateSkipLocked Int
+  | SelectForUpdateNoWait Int
   | Update Int { n :: Int }
   | UpdateById Int { n :: Int }
   | Delete Int
   | Insert Entry
   | InsertIfNew Entry
+  | Upsert Entry Int
+  | UpsertOnN Entry Int
+  | Savepoint (Array Statement)
 
 derive instance Generic Statement _
 
 instance Show Statement where
-  show = genericShow
+  show s = genericShow s
 
 -- | The key is always unique, and `n` only if it says so.
 type Case = { isolation :: Isolation, unique :: Boolean, programs :: Array (Array Statement) }
@@ -47,6 +52,46 @@ insertIfNewWriteSkew =
       ]
   }
 
+regressionCases :: Array Case
+regressionCases =
+  [ insertIfNewWriteSkew
+  , { isolation: ReadCommitted
+    , unique: false
+    , programs:
+        [ [ SelectForUpdate 1, UpdateById 1 { n: 4 } ]
+        , [ SelectForUpdateSkipLocked 1, SelectForUpdateSkipLocked 2 ]
+        ]
+    }
+  , { isolation: RepeatableRead
+    , unique: false
+    , programs:
+        [ [ SelectForUpdate 1, UpdateById 1 { n: 4 } ]
+        , [ Select 1, SelectForUpdateNoWait 1 ]
+        ]
+    }
+  , { isolation: Serializable
+    , unique: true
+    , programs:
+        [ [ Upsert { id: 4, n: 4 } 1, UpsertOnN { id: 5, n: 1 } 2 ]
+        , [ Select 1, Upsert { id: 1, n: 1 } 1 ]
+        ]
+    }
+  , { isolation: ReadCommitted
+    , unique: false
+    , programs:
+        [ [ SelectForUpdate 1, Savepoint [ SelectForUpdate 2, Insert { id: 1, n: 4 } ], UpdateById 1 { n: 4 } ]
+        , [ SelectForUpdateNoWait 2, SelectForUpdateSkipLocked 1 ]
+        ]
+    }
+  , { isolation: Serializable
+    , unique: false
+    , programs:
+        [ [ Savepoint [ Select 1 ], Insert { id: 4, n: 4 } ]
+        , [ Select 4, UpdateById 1 { n: 4 } ]
+        ]
+    }
+  ]
+
 -- | The same ones each time, unless RUNS or SEED say something else.
 cases :: Effect (Array Case)
 cases = do
@@ -57,25 +102,31 @@ cases = do
     old = from1 3
     new = { n: _ } <$> from1 4
     row = { id: _, n: _ } <$> from1 5 <*> from1 4
-    statement = join $ oneOf random
+    plainStatement isUnique = join $ oneOf random $
       [ Select <$> old
-      , Select <$> old
       , SelectForUpdate <$> old
-      , Update <$> old <*> new
+      , SelectForUpdateSkipLocked <$> old
+      , SelectForUpdateNoWait <$> old
       , Update <$> old <*> new
       , UpdateById <$> old <*> new
       , Delete <$> old
       , Insert <$> row
       , InsertIfNew <$> row
-      , InsertIfNew <$> row
-      ]
+      , Upsert <$> row <*> from1 3
+      ] <> if isUnique then [ UpsertOnN <$> row <*> from1 3 ] else []
+    statement isUnique = do
+      useSp <- chance random 15
+      if useSp then do
+        len <- from1 2
+        Savepoint <$> sequence (replicate len (plainStatement isUnique))
+      else plainStatement isUnique
   generated <- sequence $ replicate runs do
     three <- chance random 25
-    { isolation: _, unique: _, programs: _ }
-      <$> oneOf random [ ReadCommitted, RepeatableRead, Serializable ]
-      <*> chance random 50
-      <*> sequence (replicate (if three then 3 else 2) (from1 (if three then 2 else 3) >>= \size -> sequence (replicate size statement)))
-  pure ([ insertIfNewWriteSkew ] <> generated)
+    isolation <- oneOf random [ ReadCommitted, RepeatableRead, Serializable ]
+    isUnique <- chance random 50
+    programs <- sequence (replicate (if three then 3 else 2) (from1 (if three then 2 else 3) >>= \size -> sequence (replicate size (statement isUnique))))
+    pure { isolation, unique: isUnique, programs }
+  pure (regressionCases <> generated)
 
 level :: Isolation -> String
 level = case _ of

@@ -1,0 +1,16 @@
+package:
+  name: prove-queue
+  description: An at-least-once message queue and atomic key-value store for checks
+  dependencies:
+    - aff
+    - arrays
+    - datetime
+    - effect
+    - either
+    - integers
+    - maybe
+    - ordered-collections
+    - prelude
+    - prove-aff
+    - prove-network
+    - refs

@@ -3,24 +3,33 @@
 -- | the server of libSQL.
 module Proof.Turso
   ( Batch
-  , TableConstraint
   , Database
+  , DeleteAction(..)
   , Query
   , Table
+  , TableConstraint
   , Violation(..)
   , batch
   , check
   , delete
   , deleteFrom
+  , deleteFromReturning
+  , deleteReturning
   , from
   , insert
   , insertFrom
+  , insertFromReturning
   , insertIfNew
   , insertIfNewFrom
+  , insertReturning
   , mayLoseAnswers
   , newDatabase
+  , onDeleteCascade
+  , onDeleteCascadeMaybe
+  , onDeleteSetNull
   , references
   , referencesMaybe
+  , referencesOnDelete
   , rows
   , select
   , table
@@ -28,15 +37,18 @@ module Proof.Turso
   , uniqueMaybe
   , update
   , updateFrom
+  , updateFromReturning
+  , updateReturning
+  , upsert
+  , upsertFrom
   ) where
 
 import Prelude
 
-import Data.Array (all, any, filter, find, foldM, head, length, mapMaybe, mapWithIndex, nub, reverse, snoc)
+import Data.Array (all, any, deleteAt, filter, find, findIndex, foldM, head, index, length, mapMaybe, mapWithIndex, nub, null, partition, reverse, snoc, updateAt)
 import Data.Either (Either(..), either)
 import Data.Foldable (for_)
-import Data.Maybe (Maybe(..), isJust, maybe)
-import Data.Ord (abs)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Traversable (sequence)
 import Effect (Effect)
 import Effect.Aff (Aff, effectCanceler, makeAff)
@@ -52,6 +64,8 @@ newtype Database = Database
   , outside :: Effect Unit -> Effect Unit
   }
 
+type DeleteHandler row = Array row -> Ref (Effect Unit) -> Ref (Array (Effect Boolean)) -> Effect (Either Violation Unit)
+
 -- | Rows are in the order they were inserted in.
 newtype Table row = Table
   { rows :: Ref (Array row)
@@ -60,12 +74,24 @@ newtype Table row = Table
   , uniques :: Array { name :: String, same :: row -> row -> Boolean }
   -- Whether each foreign key is fine that points from here or to here.
   , references :: Ref (Array (Effect Boolean))
+  -- Foreign-key delete actions (`ON DELETE CASCADE` / `ON DELETE SET NULL`) pointing to this table.
+  , onDeletes :: Ref (Array (DeleteHandler row))
   }
+
+-- | What happens to referencing rows when a referenced row is deleted.
+data DeleteAction row
+  = Restrict
+  | Cascade
+  | SetNull (row -> row)
 
 data TableConstraint row
   = IsChecked { name :: String, holds :: row -> Boolean }
   | IsUnique { name :: String, same :: row -> row -> Boolean }
-  | Refers { fine :: Array row -> Effect Boolean, toldBy :: Effect Boolean -> Effect Unit }
+  | Refers
+      { fine :: Array row -> Effect Boolean
+      , toldBy :: Effect Boolean -> Effect Unit
+      , onParentDelete :: Table row -> Effect Unit
+      }
 
 -- | The constraint that failed, with what SQLite says after `constraint failed:`. For a foreign key
 -- | it doesn't say which one.
@@ -94,16 +120,76 @@ uniqueMaybe :: forall row a. Eq a => String -> (row -> Maybe a) -> TableConstrai
 uniqueMaybe name f = IsUnique { name, same: \a b -> isJust (f a) && f a == f b }
 
 -- | `REFERENCES`. There always has to be a row with this in the other table, where it has to be
--- | unique.
+-- | unique. Defaults to `Restrict` on delete.
 references :: forall row other a. Eq a => (row -> a) -> Table other -> (other -> a) -> TableConstraint row
 references f = referencesMaybe (Just <<< f)
 
--- | The same for what can be `NULL`, which refers to nothing.
+-- | The same for what can be `NULL`, which refers to nothing. Defaults to `Restrict` on delete.
 referencesMaybe :: forall row other a. Eq a => (row -> Maybe a) -> Table other -> (other -> a) -> TableConstraint row
-referencesMaybe f (Table other) key = Refers
+referencesMaybe = referencesOnDelete Restrict
+
+-- | `REFERENCES ... ON DELETE CASCADE` for a non-nullable foreign key.
+onDeleteCascade :: forall row other a. Eq a => (row -> a) -> Table other -> (other -> a) -> TableConstraint row
+onDeleteCascade f = referencesOnDelete Cascade (Just <<< f)
+
+-- | `REFERENCES ... ON DELETE CASCADE` for a nullable foreign key.
+onDeleteCascadeMaybe :: forall row other a. Eq a => (row -> Maybe a) -> Table other -> (other -> a) -> TableConstraint row
+onDeleteCascadeMaybe = referencesOnDelete Cascade
+
+-- | `REFERENCES ... ON DELETE SET NULL` for a nullable foreign key, given how to clear the column.
+onDeleteSetNull :: forall row other a. Eq a => (row -> Maybe a) -> (row -> row) -> Table other -> (other -> a) -> TableConstraint row
+onDeleteSetNull f clear = referencesOnDelete (SetNull clear) f
+
+-- | `REFERENCES ... ON DELETE <action>`.
+referencesOnDelete :: forall row other a. Eq a => DeleteAction row -> (row -> Maybe a) -> Table other -> (other -> a) -> TableConstraint row
+referencesOnDelete action f (Table other) key = Refers
   { fine: \here -> Ref.read other.rows <#> \there -> all (\a -> any (\b -> key b == a) there) (mapMaybe f here)
   , toldBy: \fine -> Ref.modify_ (_ `snoc` fine) other.references
+  , onParentDelete: \childTable@(Table child) -> case action of
+      Restrict -> pure unit
+      Cascade ->
+        let
+          handler :: DeleteHandler other
+          handler deletedParents undo extraChecks = do
+            cBefore <- Ref.read child.rows
+            let
+              matches c = maybe false (\fk -> any (\p -> key p == fk) deletedParents) (f c)
+              { yes: cDeleted, no: cKept } = partition matches cBefore
+            if null cDeleted then pure (Right unit)
+            else do
+              Ref.modify_ (Ref.write cBefore child.rows *> _) undo
+              Ref.write cKept child.rows
+              cRefs <- Ref.read child.references
+              Ref.modify_ (_ <> cRefs) extraChecks
+              cHandlers <- Ref.read child.onDeletes
+              runDeleteHandlers cHandlers cDeleted undo extraChecks
+        in
+          Ref.modify_ (_ `snoc` handler) other.onDeletes
+      SetNull clear ->
+        let
+          handler :: DeleteHandler other
+          handler deletedParents undo extraChecks = do
+            cBefore <- Ref.read child.rows
+            let matches c = maybe false (\fk -> any (\p -> key p == fk) deletedParents) (f c)
+            case computeUpdate childTable (const matches) (const clear) unit cBefore of
+              Left err -> throw err
+              Right (Left violation) -> pure (Left violation)
+              Right (Right { touched: false }) -> pure (Right unit)
+              Right (Right { now: cAfter }) -> do
+                Ref.modify_ (Ref.write cBefore child.rows *> _) undo
+                Ref.write cAfter child.rows
+                cRefs <- Ref.read child.references
+                Ref.modify_ (_ <> cRefs) extraChecks
+                pure (Right unit)
+        in
+          Ref.modify_ (_ `snoc` handler) other.onDeletes
   }
+
+runDeleteHandlers :: forall row. Array (DeleteHandler row) -> Array row -> Ref (Effect Unit) -> Ref (Array (Effect Boolean)) -> Effect (Either Violation Unit)
+runDeleteHandlers handlers deleted undo extraChecks = foldM step (Right unit) handlers
+  where
+  step (Left v) _ = pure (Left v)
+  step (Right _) h = h deleted undo extraChecks
 
 -- | A database of its own. Make it outside of any `Process` (at the top of an `EveryOrder`),
 -- | because it keeps the place where it was made to run requests that outlive a crashing process.
@@ -123,10 +209,12 @@ table :: forall row. Database -> Array (TableConstraint row) -> Array row -> Aff
 table _ constraints start = liftEffect do
   own <- Ref.new []
   told <- Ref.new []
+  deletes <- Ref.new []
   let
     t = Table
       { rows: own
       , references: told
+      , onDeletes: deletes
       , checks: constraints # mapMaybe case _ of
           IsChecked c -> Just c
           _ -> Nothing
@@ -135,10 +223,11 @@ table _ constraints start = liftEffect do
           _ -> Nothing
       }
   for_ constraints case _ of
-    Refers { fine, toldBy } -> do
+    Refers { fine, toldBy, onParentDelete } -> do
       let isFine = Ref.read own >>= fine
       toldBy isFine
       Ref.modify_ (_ `snoc` isFine) told
+      onParentDelete t
     _ -> pure unit
   let Batch fill = insertFrom t (pure start)
   Ref.new (pure unit) >>= fill >>= case _ of
@@ -231,6 +320,10 @@ select (Query read) = Batch \_ -> Right <$> read
 insert :: forall row. Table row -> row -> Batch Int
 insert t row = insertFrom t (pure [ row ])
 
+-- | `INSERT ... RETURNING *`.
+insertReturning :: forall row. Table row -> row -> Batch row
+insertReturning t row = row <$ insert t row
+
 -- | `INSERT ... ON CONFLICT DO NOTHING`. This is only about what is unique. The batch still fails if
 -- | another constraint doesn't hold.
 insertIfNew :: forall row. Table row -> row -> Batch Int
@@ -238,21 +331,61 @@ insertIfNew t row = insertIfNewFrom t (pure [ row ])
 
 -- | `INSERT ... SELECT`, in this order.
 insertFrom :: forall row. Table row -> Query (Array row) -> Batch Int
-insertFrom t query = change query t \new before ->
-  Right (counted before <$> foldM (\now row -> maybe (Right (snoc now row)) Left (broken t now row)) before new)
+insertFrom t query = length <$> insertFromReturning t query
+
+-- | `INSERT ... SELECT ... RETURNING *`, in this order.
+insertFromReturning :: forall row. Table row -> Query (Array row) -> Batch (Array row)
+insertFromReturning t query = change query t \new before ->
+  Right ((\now -> { now, touched: not (null new), result: new }) <$> foldM (\now row -> maybe (Right (snoc now row)) Left (broken t now row)) before new)
 
 insertIfNewFrom :: forall row. Table row -> Query (Array row) -> Batch Int
 insertIfNewFrom t query = change query t \new before ->
-  Right (counted before <$> foldM add before new)
+  Right ((\{ now, count } -> { now, touched: count > 0, result: count }) <$> foldM add { now: before, count: 0 } new)
   where
-  add now row = case broken t now row of
-    Nothing -> Right (snoc now row)
-    Just (Unique _) -> Right now
+  add { now, count } row = case broken t now row of
+    Nothing -> Right { now: snoc now row, count: count + 1 }
+    Just (Unique _) -> Right { now, count }
     Just other -> Left other
+
+-- | `INSERT ... ON CONFLICT (<target>) DO UPDATE`, where `target` is the name of a `unique`
+-- | or `uniqueMaybe` constraint on the table.
+upsert :: forall row. Table row -> String -> row -> (row -> row) -> Batch Int
+upsert t target row f = upsertFrom t target (pure [ row ]) (\old _ -> f old)
+
+-- | `INSERT ... SELECT ... ON CONFLICT (<target>) DO UPDATE`, where the update function
+-- | receives the existing conflicting row and the incoming (`excluded`) row.
+upsertFrom :: forall row. Table row -> String -> Query (Array row) -> (row -> row -> row) -> Batch Int
+upsertFrom t@(Table { checks, uniques }) target query f = case find (\u -> u.name == target) uniques of
+  Nothing -> Batch \_ -> throw ("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint: " <> target)
+  Just arbiter -> change query t \incoming before ->
+    Right ((\{ now, count } -> { now, touched: count > 0, result: count }) <$> foldM step { now: before, count: 0 } incoming)
+    where
+    others = filter (\u -> u.name /= target) uniques
+    step { now, count } row =
+      case find (\c -> not (c.holds row)) checks of
+        Just { name } -> Left (Check name)
+        Nothing -> case findIndex (arbiter.same row) now of
+          Just idx -> case index now idx of
+            Nothing -> Left (Unique target)
+            Just old ->
+              let
+                updated = f old row
+                rest = fromMaybe now (deleteAt idx now)
+              in
+                case broken t rest updated of
+                  Just violation -> Left violation
+                  Nothing -> Right { now: fromMaybe now (updateAt idx updated now), count: count + 1 }
+          Nothing -> case find (\u -> any (u.same row) now) others of
+            Just { name } -> Left (Unique name)
+            Nothing -> Right { now: snoc now row, count: count + 1 }
 
 -- | `UPDATE ... WHERE`.
 update :: forall row. Table row -> (row -> Boolean) -> (row -> row) -> Batch Int
 update t wanted f = updateFrom (pure unit) t (const wanted) (const f)
+
+-- | `UPDATE ... WHERE ... RETURNING *`, returning the updated rows.
+updateReturning :: forall row. Table row -> (row -> Boolean) -> (row -> row) -> Batch (Array row)
+updateReturning t wanted f = updateFromReturning (pure unit) t (const wanted) (const f)
 
 -- | The same with subqueries, which are read before any row changes. In SQLite, a subquery in `SET`
 -- | that is about both the row and its own table sees the rows that have changed already.
@@ -260,7 +393,14 @@ update t wanted f = updateFrom (pure unit) t (const wanted) (const f)
 -- | If several rows change, it can depend on the first one whether another is in the way, and SQLite
 -- | doesn't promise an order. A check that gets there fails.
 updateFrom :: forall a row. Query a -> Table row -> (a -> row -> Boolean) -> (a -> row -> row) -> Batch Int
-updateFrom query t@(Table { uniques }) wanted f = change query t \a before ->
+updateFrom query t wanted f = length <$> updateFromReturning query t wanted f
+
+-- | `UPDATE ... WHERE ... RETURNING *` with subqueries.
+updateFromReturning :: forall a row. Query a -> Table row -> (a -> row -> Boolean) -> (a -> row -> row) -> Batch (Array row)
+updateFromReturning query t wanted f = change query t (computeUpdate t wanted f)
+
+computeUpdate :: forall a row. Table row -> (a -> row -> Boolean) -> (a -> row -> row) -> a -> Array row -> Either String (Either Violation { now :: Array row, touched :: Boolean, result :: Array row })
+computeUpdate t@(Table { uniques }) wanted f a before =
   let
     all' = before # mapWithIndex \nth old -> if wanted a old then { nth, old, new: f a old, isWanted: true } else { nth, old, new: old, isWanted: false }
     changing = filter _.isWanted all'
@@ -277,19 +417,40 @@ updateFrom query t@(Table { uniques }) wanted f = change query t \a before ->
     if any takesPlace changing || length violations > 1 then Left "it depends on which row this update changes first, and SQLite doesn't promise an order"
     else Right case head violations of
       Just violation -> Left violation
-      Nothing -> Right { now: map _.new all', count: length changing }
+      Nothing -> Right { now: map _.new all', touched: not (null changing), result: map _.new changing }
 
 -- | `DELETE ... WHERE`.
 delete :: forall row. Table row -> (row -> Boolean) -> Batch Int
 delete t wanted = deleteFrom (pure unit) t (const wanted)
 
+-- | `DELETE ... WHERE ... RETURNING *`, returning the deleted rows.
+deleteReturning :: forall row. Table row -> (row -> Boolean) -> Batch (Array row)
+deleteReturning t wanted = deleteFromReturning (pure unit) t (const wanted)
+
 -- | The same with subqueries, which are read before any row is gone.
 deleteFrom :: forall a row. Query a -> Table row -> (a -> row -> Boolean) -> Batch Int
-deleteFrom query t wanted = change query t \a before ->
-  Right (Right (counted before (filter (not <<< wanted a) before)))
+deleteFrom query t wanted = length <$> deleteFromReturning query t wanted
 
-counted :: forall row. Array row -> Array row -> { now :: Array row, count :: Int }
-counted before now = { now, count: abs (length now - length before) }
+-- | `DELETE ... WHERE ... RETURNING *` with subqueries.
+deleteFromReturning :: forall a row. Query a -> Table row -> (a -> row -> Boolean) -> Batch (Array row)
+deleteFromReturning (Query query) (Table t) wanted = Batch \undo -> do
+  a <- query
+  before <- Ref.read t.rows
+  let { yes: deleted, no: kept } = partition (wanted a) before
+  if null deleted then pure (Right [])
+  else do
+    Ref.modify_ (Ref.write before t.rows *> _) undo
+    Ref.write kept t.rows
+    extraChecks <- Ref.new []
+    handlers <- Ref.read t.onDeletes
+    cascaded <- runDeleteHandlers handlers deleted undo extraChecks
+    case cascaded of
+      Left violation -> pure (Left violation)
+      Right _ -> do
+        ownRefs <- Ref.read t.references
+        moreRefs <- Ref.read extraChecks
+        fine <- sequence (ownRefs <> moreRefs)
+        pure (if all identity fine then Right deleted else Left ForeignKey)
 
 -- | The first thing that is wrong with a row next to these others.
 broken :: forall row. Table row -> Array row -> row -> Maybe Violation
@@ -297,17 +458,17 @@ broken (Table { checks, uniques }) others row = case find (\c -> not (c.holds ro
   Just { name } -> Just (Check name)
   Nothing -> Unique <<< _.name <$> find (\u -> any (u.same row) others) uniques
 
--- | What a statement makes of the rows in a table, and how many it was about. On the outside is why
+-- | What a statement makes of the rows in a table, and what it gives back. On the outside is why
 -- | nobody can tell, which stops the check. It looks at foreign keys once it is done with all rows.
-change :: forall a row. Query a -> Table row -> (a -> Array row -> Either String (Either Violation { now :: Array row, count :: Int })) -> Batch Int
+change :: forall a b row. Query a -> Table row -> (a -> Array row -> Either String (Either Violation { now :: Array row, touched :: Boolean, result :: b })) -> Batch b
 change (Query query) (Table t) f = Batch \undo -> do
   a <- query
   before <- Ref.read t.rows
   f a before # either throw case _ of
     Left violation -> pure (Left violation)
-    Right { count: 0 } -> pure (Right 0)
-    Right { now, count } -> do
+    Right { touched: false, result } -> pure (Right result)
+    Right { now, result } -> do
       Ref.modify_ (Ref.write before t.rows *> _) undo
       Ref.write now t.rows
       fine <- sequence =<< Ref.read t.references
-      pure (if all identity fine then Right count else Left ForeignKey)
+      pure (if all identity fine then Right result else Left ForeignKey)
