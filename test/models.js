@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { generator } from "../cli/explore/common.mjs";
+import { generator } from "../cli/explore/common.js";
 
 const load = async (name) => ({ ...(await import(`../output/${name}/foreign.js`).catch(() => ({}))), ...(await import(`../output/${name}/index.js`)) });
 const { Just, Nothing } = await load("Data.Maybe");

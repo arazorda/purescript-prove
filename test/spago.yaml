@@ -1,0 +1,41 @@
+package:
+  name: prove-test
+  description: Tests of the checker
+  dependencies:
+    - aff
+    - aff-promise
+    - argonaut-codecs
+    - argonaut-core
+    - arrays
+    - avar
+    - datetime
+    - effect
+    - either
+    - enums
+    - exceptions
+    - foldable-traversable
+    - integers
+    - js-date
+    - js-timers
+    - lcg
+    - lists
+    - maybe
+    - node-process
+    - node-streams
+    - now
+    - numbers
+    - ordered-collections
+    - parallel
+    - prelude
+    - prove-aff
+    - prove-cli
+    - prove-database
+    - prove-machine
+    - prove-network
+    - random
+    - refs
+    - strings
+    - tailrec
+    - tuples
+  run:
+    main: Test.Main

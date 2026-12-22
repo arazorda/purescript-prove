@@ -1,4 +1,4 @@
-// `purs-prove` puts this in place before it runs a check (see explore/orders.mjs).
+// `purs-prove` puts this in place before it runs a check (see explore/orders.js).
 const explorer = globalThis[Symbol.for("purs-prove.explorer")];
 
 export const newProcessImpl = (name) => () => ({ name, crashed: [], cell: explorer.cell() });

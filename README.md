@@ -439,8 +439,8 @@ A theorem that reaches one of these fails and says why:
 - The translation, in [cli/src/PursProve](cli/src/PursProve), and what
   [Models.lean](cli/lean/Models.lean) says about library functions, which the tests compare with
   the JavaScript on random inputs
-- For checks, that [explore](cli/explore) tries every order and every state that makes a
-  difference. The tests compare it with simulated event loops, and with simpler searches on
+- For checks, that [explore](cli/explore) tries every order that makes a difference, and
+  [Proof.Machine](packages/prove-machine/src/Proof/Machine) every state. The tests compare it with simulated event loops, and with simpler searches on
   random programs and machines
 - That `Proof.Database` does what your database does. The tests run random transactions in
   every order in it and in a real Postgres
@@ -454,7 +454,7 @@ A theorem that reaches one of these fails and says why:
 | | |
 |---|---|
 | [packages](packages) | What you import, each with its own `spago.yaml` |
-| [cli](cli) | The checker: `src` translates to Lean, `lean` has the models, `explore` runs the checks |
+| [cli](cli) | The checker: `src` translates to Lean, `lean` has the models, `explore` runs concurrent programs in every order |
 | [examples](examples) | What has to pass |
 | [test](test) | The tests, and `bogus`, which has to fail |
 

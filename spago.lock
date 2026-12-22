@@ -158,13 +158,25 @@
         "core": {
           "dependencies": [
             "arrays",
+            "control",
             "effect",
+            "either",
+            "exceptions",
+            "foldable-traversable",
+            "functions",
             "integers",
+            "lcg",
+            "lists",
             "maybe",
             "ordered-collections",
+            "partial",
             "prelude",
             "record",
-            "refs"
+            "refs",
+            "st",
+            "strings",
+            "tailrec",
+            "unsafe-reference"
           ]
         },
         "test": {
@@ -182,6 +194,51 @@
             "prelude",
             "prove-aff",
             "refs"
+          ]
+        },
+        "test": {
+          "dependencies": []
+        }
+      },
+      "prove-test": {
+        "path": "test",
+        "core": {
+          "dependencies": [
+            "aff",
+            "aff-promise",
+            "argonaut-codecs",
+            "argonaut-core",
+            "arrays",
+            "avar",
+            "datetime",
+            "effect",
+            "either",
+            "enums",
+            "exceptions",
+            "foldable-traversable",
+            "integers",
+            "js-date",
+            "js-timers",
+            "lcg",
+            "lists",
+            "maybe",
+            "node-process",
+            "node-streams",
+            "now",
+            "numbers",
+            "ordered-collections",
+            "parallel",
+            "prelude",
+            "prove-aff",
+            "prove-cli",
+            "prove-database",
+            "prove-machine",
+            "prove-network",
+            "random",
+            "refs",
+            "strings",
+            "tailrec",
+            "tuples"
           ]
         },
         "test": {
@@ -804,6 +861,21 @@
         "unsafe-coerce"
       ]
     },
+    "aff-promise": {
+      "type": "registry",
+      "version": "4.0.0",
+      "integrity": "sha256-Jgp3y+NWuuAmwz2V3LlWoX+AvxqfVglY77N5zTw8xnI=",
+      "dependencies": [
+        "aff",
+        "control",
+        "effect",
+        "either",
+        "exceptions",
+        "foreign",
+        "prelude",
+        "transformers"
+      ]
+    },
     "argonaut-codecs": {
       "type": "registry",
       "version": "9.1.0",
@@ -1172,6 +1244,15 @@
         "prelude"
       ]
     },
+    "js-timers": {
+      "type": "registry",
+      "version": "6.1.0",
+      "integrity": "sha256-mYEL4zjFOzrDeVCnR9Hg3pcZaBZilB6zPGaZ4fzRmzg=",
+      "dependencies": [
+        "effect",
+        "prelude"
+      ]
+    },
     "lazy": {
       "type": "registry",
       "version": "6.0.0",
@@ -1181,6 +1262,20 @@
         "foldable-traversable",
         "invariant",
         "prelude"
+      ]
+    },
+    "lcg": {
+      "type": "registry",
+      "version": "4.0.0",
+      "integrity": "sha256-bUYyfXYmjTn7zSpj2hTiePywzsuD80fCjkonsrpdGOw=",
+      "dependencies": [
+        "effect",
+        "integers",
+        "maybe",
+        "numbers",
+        "partial",
+        "prelude",
+        "random"
       ]
     },
     "lists": {
@@ -1336,6 +1431,16 @@
         "unfoldable"
       ]
     },
+    "now": {
+      "type": "registry",
+      "version": "6.0.0",
+      "integrity": "sha256-mTyG4s8tps3XIf0jjV/lME2/QlwMzrQly2wqfSSUM3o=",
+      "dependencies": [
+        "datetime",
+        "effect",
+        "prelude"
+      ]
+    },
     "nullable": {
       "type": "registry",
       "version": "6.0.0",
@@ -1439,6 +1544,16 @@
         "newtype",
         "prelude",
         "tuples"
+      ]
+    },
+    "random": {
+      "type": "registry",
+      "version": "6.0.0",
+      "integrity": "sha256-7sZRo6P9UIiXDZ9s2QL9T8h3wlIwLdQrR4+oZKOijQw=",
+      "dependencies": [
+        "effect",
+        "integers",
+        "prelude"
       ]
     },
     "record": {
@@ -1582,6 +1697,14 @@
       "version": "6.0.0",
       "integrity": "sha256-0L1QsaY20OILjfU5TV72d3U/tSjhmL9hJ32WMp857Lk=",
       "dependencies": []
+    },
+    "unsafe-reference": {
+      "type": "registry",
+      "version": "5.0.0",
+      "integrity": "sha256-ttSJTQUnK8AK2eGOsfRxLUJEDPL6pnmExjbiOqfwC6I=",
+      "dependencies": [
+        "prelude"
+      ]
     }
   }
 }

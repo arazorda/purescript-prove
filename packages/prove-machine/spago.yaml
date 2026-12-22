@@ -3,10 +3,22 @@ package:
   description: Check state machines in every state they can reach
   dependencies:
     - arrays
+    - control
     - effect
+    - either
+    - exceptions
+    - foldable-traversable
+    - functions
     - integers
+    - lcg
+    - lists
     - maybe
     - ordered-collections
+    - partial
     - prelude
     - record
     - refs
+    - st
+    - strings
+    - tailrec
+    - unsafe-reference

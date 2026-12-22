@@ -25,7 +25,7 @@ import PursProve.Docs (Docs, Ty(..))
 import PursProve.Run (cliFolder, fail, run)
 import PursProve.Translate (Loc)
 
--- | The kind is "orders" or "states", as explore/main.mjs takes it.
+-- | The kind is "orders" or "states", as explore/main.js takes it.
 type Check = { loc :: Loc, kind :: String }
 
 type Limits = { orders :: Int, states :: Int, samples :: Int, seed :: Int }
@@ -54,7 +54,7 @@ checksIn { core, docs } = Map.toUnfoldable docs.values # mapMaybe \(Tuple name t
 
 explore :: String -> Limits -> Array Check -> Aff (Array { loc :: Loc, verdict :: Verdict })
 explore output { orders, states, samples, seed } checks = do
-  result <- run "node" [ cliFolder <> "explore/main.mjs", stringify (encodeJson { output, samples, seed, checks: map request checks }) ]
+  result <- run "node" [ cliFolder <> "explore/main.js", stringify (encodeJson { output, samples, seed, checks: map request checks }) ]
   case decodeJson =<< parseJson result.stdout of
     Right results -> pure (zipWith (\{ loc } r -> { loc, verdict: verdict r }) checks results)
     Left e -> fail ("The checks didn't run\n" <> result.stderr <> printJsonDecodeError e)

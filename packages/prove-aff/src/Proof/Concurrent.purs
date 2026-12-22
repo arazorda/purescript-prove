@@ -1,6 +1,6 @@
 -- | Checks of concurrent programs. `purs-prove` runs each `EveryOrder` in this
 -- | project once for every order in which its steps can happen, on the real `Aff`.
-module Proof.Concurrent (EveryOrder, everyOrder, anyTime, untilQuiet, choose, always) where
+module Proof.Concurrent (EveryOrder(..), everyOrder, anyTime, untilQuiet, choose, always) where
 
 import Prelude
 
@@ -10,6 +10,7 @@ import Effect.Aff (Aff, effectCanceler, makeAff, nonCanceler, runAff_)
 import Effect.Class (liftEffect)
 import Effect.Exception (Error)
 
+-- | What `purs-prove` calls: with what to do when it fails, and when it ends.
 newtype EveryOrder = EveryOrder ((Error -> Effect Unit) -> (Boolean -> Effect Unit) -> Effect Unit)
 
 -- | The program has to finish with `true` in every order. It fails the check if it

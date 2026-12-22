@@ -12,7 +12,7 @@ const check = ({ module, name, kind, limit }) =>
   new Promise((done) => {
     const url = pathToFileURL(resolve(output, module, "index.js")).href;
     // What it prints would end up between the results.
-    const worker = new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { url, name, kind, options: { limit, samples, seed } }, stdout: true });
+    const worker = new Worker(new URL("./worker.js", import.meta.url), { workerData: { url, name, kind, options: { limit, samples, seed } }, stdout: true });
     worker.on("message", (result) => {
       done(result);
       worker.terminate();

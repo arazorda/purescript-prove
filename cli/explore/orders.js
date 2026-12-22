@@ -10,8 +10,8 @@
 // Loading this replaces timers, the clock and random numbers, so it has to come before
 // the code to check.
 import { format } from "node:util";
-import { Clock } from "./clock.mjs";
-import { count, generator, message, numbered, shorten } from "./common.mjs";
+import { Clock } from "./clock.js";
+import { count, generator, message, numbered, shorten } from "./common.js";
 
 const MAX_STEPS = 1000;
 const START_OF_TIME = Date.UTC(2000, 0, 1);
@@ -300,7 +300,7 @@ const sample = (test, samples, random) => {
 // Orders with the fewest detours come first, so that a failure is easy to follow.
 //
 // Unless `skip` is set, orders that make no difference are tried too. It needs all that
-// steps share to be watched (see watch.mjs).
+// steps share to be watched (see watch.js).
 //
 // `test` takes what to do when it fails and when it ends with a Boolean, and returns
 // the effect that starts it.

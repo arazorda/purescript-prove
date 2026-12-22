@@ -1,5 +1,5 @@
 // Has the JavaScript that keeps something between two steps say when it reads or writes it,
-// so that orders.mjs knows which steps make no difference to each other.
+// so that orders.js knows which steps make no difference to each other.
 import { registerHooks } from "node:module";
 
 const read = "$.touch(CELL, false); ";
@@ -58,7 +58,7 @@ const edits = {
 };
 
 // JavaScript in which nothing outlives a step, or only in the clock, random numbers and
-// what else orders.mjs replaces.
+// what else orders.js replaces.
 const harmless = new Set(
   `
   Control.Apply Control.Bind Control.Extend Control.Monad.ST.Internal Control.Monad.ST.Uncurried

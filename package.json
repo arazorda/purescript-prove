@@ -13,12 +13,12 @@
     "cli/lean"
   ],
   "scripts": {
-    "build": "spago build -p prove-cli && node cli/bundle.mjs",
+    "build": "spago build -p prove-cli && node cli/bundle.js",
     "prove": "npm run build && node cli/dist/cli.js -p prove-examples",
-    "test": "npm run build && spago build -p prove-examples && node --test \"test/*.mjs\"",
+    "test": "npm run build && spago run -p prove-test",
     "prepare": "npm run build",
-    "format": "purs-tidy format-in-place \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\"",
-    "format:check": "purs-tidy check \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\""
+    "format": "purs-tidy format-in-place \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\" \"test/src/**/*.purs\"",
+    "format:check": "purs-tidy check \"cli/src/**/*.purs\" \"packages/*/src/**/*.purs\" \"examples/src/**/*.purs\" \"test/src/**/*.purs\""
   },
   "engines": {
     "node": ">=22.15.0"
