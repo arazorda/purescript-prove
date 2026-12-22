@@ -104,10 +104,10 @@ check options = do
 -- | that those with theorems import.
 load :: Options -> Aff Loaded
 load options = do
-  globs <- succeed "spago" ([ "sources", "--json", "--quiet" ] <> package) >>= orThrow <<< parsed decodeJson "Spago's list of sources"
+  globs <- succeed "spago" ([ "sources", "--json" ] <> package) >>= orThrow <<< parsed decodeJson "Spago's list of sources"
   let sources = mapMaybe (stripSuffix (Pattern "**/*.purs")) globs
   present <- liftEffect (traverse exists (filter (contains (Pattern ".spago/p/")) sources))
-  unless (and present) (void (succeed "spago" ([ "fetch", "--quiet" ] <> package)))
+  unless (and present) (void (succeed "spago" ([ "fetch" ] <> package)))
   -- Spago won't let the compiler write anything but JavaScript. A separate folder leaves
   -- `output` alone.
   compile globs

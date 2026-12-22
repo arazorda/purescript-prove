@@ -46,16 +46,15 @@ checkout, and install the file that makes.
 # spago.yaml
 workspace:
   extraPackages:
-    prove: &prove
+    prove:
       git: https://github.com/arazorda/purescript-prove.git
-      ref: main # better a commit, the same as in package-lock.json
+      ref: main # or better, a commit
       subdir: lib
-    # Only for concurrent programs
-    prove-aff: { <<: *prove, subdir: aff }
-    # Only for programs in several processes
-    prove-network: { <<: *prove, subdir: network }
-    # Only for state machines
-    prove-machine: { <<: *prove, subdir: machine }
+    # The same with `subdir: aff` for concurrent programs, `network` for programs in
+    # several processes, and `machine` for state machines
+    prove-aff: ...
+    prove-network: ...
+    prove-machine: ...
 ```
 
 Add those you use to the `dependencies` of your package, and run this in your project:
