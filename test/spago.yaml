@@ -32,6 +32,7 @@ package:
     - prove-database
     - prove-machine
     - prove-network
+    - prove-turso
     - random
     - refs
     - strings

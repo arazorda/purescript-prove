@@ -48,6 +48,7 @@
             "prove-database",
             "prove-machine",
             "prove-network",
+            "prove-turso",
             "refs",
             "st",
             "strings",
@@ -149,6 +150,7 @@
             "prove-database",
             "prove-machine",
             "prove-network",
+            "prove-turso",
             "refs",
             "strings",
             "tailrec",
@@ -240,10 +242,31 @@
             "prove-database",
             "prove-machine",
             "prove-network",
+            "prove-turso",
             "random",
             "refs",
             "strings",
             "tuples"
+          ]
+        },
+        "test": {
+          "dependencies": []
+        }
+      },
+      "prove-turso": {
+        "path": "packages/prove-turso",
+        "core": {
+          "dependencies": [
+            "aff",
+            "arrays",
+            "effect",
+            "either",
+            "exceptions",
+            "foldable-traversable",
+            "maybe",
+            "prelude",
+            "prove-network",
+            "refs"
           ]
         },
         "test": {

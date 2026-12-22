@@ -1,0 +1,14 @@
+package:
+  name: prove-turso
+  description: A database for checks, with batches that do what those of Turso do
+  dependencies:
+    - aff
+    - arrays
+    - effect
+    - either
+    - exceptions
+    - foldable-traversable
+    - maybe
+    - prelude
+    - prove-network
+    - refs

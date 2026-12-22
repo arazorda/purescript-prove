@@ -1,6 +1,6 @@
 -- | Programs that run in several processes, for an `EveryOrder`. A process can crash, and
 -- | what is sent between two of them can get lost or come late.
-module Proof.Network (Process, crash, newProcess, onCrash, request, resumeHere, start) where
+module Proof.Network (Process, crash, later, newProcess, onCrash, request, resumeHere, start) where
 
 import Prelude
 
@@ -52,7 +52,7 @@ foreign import onCrash :: Effect Unit -> Effect (Effect Unit)
 
 foreign import newProcessImpl :: String -> Effect Process
 foreign import nameOf :: Process -> String
--- | `anyTime`, with what takes it back.
+-- | Does something at any time, like `anyTime`. The result takes it back.
 foreign import later :: String -> Effect Unit -> Effect (Effect Unit)
 foreign import inside :: Process -> String -> Effect Unit -> Effect Unit
 foreign import crashImpl :: Process -> Effect Unit

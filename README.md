@@ -65,7 +65,8 @@ Each of these is a folder in [packages](packages). Take those you need:
 | `prove` | Theorems |
 | `prove-aff` | Concurrent programs |
 | `prove-network` | Programs in several processes. Needs `prove-aff` |
-| `prove-database` | Transactions. Needs `prove-aff` and `prove-network` |
+| `prove-database` | Transactions, as in Postgres. Needs `prove-aff` and `prove-network` |
+| `prove-turso` | Batches, as in Turso. Needs `prove-aff` and `prove-network` |
 | `prove-machine` | State machines |
 
 ## Quick start
@@ -328,6 +329,67 @@ also fail transactions that would have been fine. Of three in a tangle, Postgres
 fails two where this fails one. There are no foreign keys, no `SKIP LOCKED`
 and no limit on connections.
 
+## Turso
+
+With Turso, a write is best a batch: statements that are sent in one request, where all of it
+happens or nothing. `Proof.Turso` has those, for its default engine, libSQL:
+
+```purescript
+db <- newDatabase
+items <- table db [ check "in_stock" \i -> i.stock >= 0, unique "items.id" _.id ] [ { id: 1, stock: 1 } ]
+orders <- table db [ references _.item items _.id, unique "orders.id" _.id ] []
+let
+  buy id = batch db ("orders for " <> id) ado
+    _ <- insert orders { id, item: 1 }
+    _ <- update items (\i -> i.id == 1) \i -> i { stock = i.stock - 1 }
+    in unit
+```
+
+`buy "ann"` is `Right unit`, or `Left (Check "in_stock")` with nothing changed. Each statement sees
+what those before it in the batch did. As they are sent together, no code can look at what came out
+in between, so a `Batch` isn't a `Monad` and the decisions have to be in the statements.
+
+Batches happen one after another and each is a single step, so there are few orders: for three
+buyers of the last item, 6. See [Orders](examples/src/Orders.purs) and
+[its checks](examples/src/Orders/Checks.purs), and [Bogus.Turso](test/bogus/src/Bogus/Turso.purs) for
+what goes wrong otherwise.
+
+| | |
+|---|---|
+| `insert`, `insertIfNew` | The second one is `ON CONFLICT DO NOTHING`. It still fails for a `CHECK` or a foreign key |
+| `update`, `delete` | Like the ones before, say how many rows there were |
+| `insertFrom`, `insertIfNewFrom`, `updateFrom`, `deleteFrom` | With a subquery, such as `from orders`, for `INSERT ... SELECT` or `WHERE id IN (SELECT ...)` |
+| `select` | Reads in a batch. Several of them see the same state |
+| `mayLoseAnswers db` | The same database, where a batch may get no answer. It may have happened or not, or happen later, also when its process has crashed |
+| `rows table` | What is committed, to look at in the end |
+
+A constraint that doesn't hold is a `Left`, and only a missing answer is an error. The names are
+those that libSQL gives:
+
+- `Check` has the name of the constraint, or its SQL if it has none
+- `Unique` has the table and its columns, such as `lines.order, lines.item`
+- `ForeignKey` has none, as libSQL doesn't say which one it was
+
+If several don't hold, the first statement counts. If a row breaks several unique ones, libSQL names
+an `INTEGER PRIMARY KEY` or else the last in `CREATE TABLE`. So list them in that order, with the
+`INTEGER PRIMARY KEY` at the end.
+
+Some things to know:
+
+- **Give the batch a mode in your application.** Without one, `batch` of `@tursodatabase/serverless`
+  keeps what came before a statement that fails.
+- **A `CHECK` lets `NULL` pass.** In SQL, `stock >= 0` is `NULL` if `stock` is, and that is fine for
+  a `CHECK`. The function here gives a `Boolean`, so for a column that can be `NULL` it has to say
+  `true` then. For the others there are `uniqueMaybe` and `referencesMaybe`.
+- **Rows have an order here, but not in SQL.** Add `ORDER BY` to your SQL where it matters. A check
+  fails if an update depends on which row changes first, such as `SET nth = nth + 1` where `nth` is
+  unique.
+- **Subqueries are read before the statement changes anything.** In SQL, one in `SET` that is about
+  both the row and its own table sees the rows that have changed already.
+
+There are no interactive transactions, no `ON DELETE CASCADE`, and no foreign keys from a table to
+itself.
+
 ## State machines
 
 A reducer can be right for each action and still get somewhere it shouldn't. An
@@ -466,6 +528,8 @@ A theorem that reaches one of these fails and says why:
   random programs and machines
 - That `Proof.Database` does what your database does. The tests run random transactions in
   every order in it and in a real Postgres
+- That `Proof.Turso` does what Turso does. The tests run random batches in every order in it and in
+  `sqld`, the server of libSQL, and also all at once. Your SQL itself isn't checked
 - That foreign functions have the type they claim, and are pure unless they are effects.
   An `Error` that isn't a JavaScript error breaks this
 - The PureScript compiler, and Lean's checker. With `--backend-es`, checks run what
@@ -489,4 +553,5 @@ npm test
 npm run format
 ```
 
-One of the tests needs `initdb` and `postgres`, and is skipped without them. It starts a Postgres of its own in a temporary folder.
+One of the tests needs `initdb` and `postgres`, and another one `sqld`. They are skipped without them,
+and start a server of their own in a temporary folder.

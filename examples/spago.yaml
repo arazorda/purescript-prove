@@ -24,6 +24,7 @@ package:
     - prove-database
     - prove-machine
     - prove-network
+    - prove-turso
     - refs
     - strings
     - tailrec

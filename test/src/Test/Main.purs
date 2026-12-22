@@ -15,6 +15,7 @@ main = report do
   ends <- parTraverse shows
     [ plain "Test.Cli"
     , plain "Test.Database"
+    , plain "Test.Turso"
     , plain "Test.Backend"
     , models
     , exploring "Test.Skipping"
