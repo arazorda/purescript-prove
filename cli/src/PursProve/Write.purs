@@ -9,7 +9,7 @@ import Control.Monad.Writer.Class (tell)
 import Data.Array (any, concat, concatMap, elem, filter, length, mapWithIndex, null, replicate, snoc, uncons, zipWith, (:))
 import Data.Array as Array
 import Data.Enum (fromEnum)
-import Data.Foldable (foldMap)
+import Data.Foldable (foldM, foldMap)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
 import Data.Number.Format (toString)
@@ -317,11 +317,11 @@ pattern env fresh = case _ of
 type Step = { text :: String, pos :: Pos }
 
 proof :: Env -> Expr -> W (Array Step)
-proof env = go "  "
+proof env = map _.steps <<< go 1 "  "
   where
   ctx = { env, remember: false }
-  go indent expr = case expr of
-    Let { recursive: false, binds: [ b ] } rest -> go indent (substitute b.name b.expr rest)
+  go next indent expr = case expr of
+    Let { recursive: false, binds: [ b ] } rest -> go next indent (substitute b.name b.expr rest)
     Case scrutinees alts -> do
       texts <- for (mapWithIndex Tuple scrutinees) \(Tuple i s) -> do
         text <- append "ps_any% " <$> expression ctx s
@@ -329,17 +329,35 @@ proof env = go "  "
         pure case s of
           Local x | not (elem x (concatMap (concatMap (freeLocals <<< _.expr) <<< _.bodies) alts)) -> text
           _ -> "case" <> show i <> " : " <> text
-      arms <- for alts \alt -> do
-        { patterns, tests } <- patternsOf env alt.binders
-        case alt.bodies, tests of
-          [ { guard: Nothing, expr: e } ], [] -> ([ { text: indent <> "| " <> joinWith ", " patterns <> " =>", pos: exprPos e } ] <> _) <$> go (indent <> "  ") e
-          _, _ -> throwError "the cases of a proof can't use guards or number, string or character patterns; use `case x == 0 of` instead"
-      pure ([ { text: indent <> "match " <> joinWith ", " texts <> " with", pos: maybe noPos _.pos (Array.head (concat arms)) } ] <> concat arms)
+      { next: next', arms } <- foldM
+        ( \acc alt -> do
+            { patterns, tests } <- patternsOf env alt.binders
+            case alt.bodies, tests of
+              [ { guard: Nothing, expr: e } ], [] -> do
+                body <- go acc.next (indent <> "  ") e
+                pure
+                  { next: body.next
+                  , arms: snoc acc.arms ([ { text: indent <> "| " <> joinWith ", " patterns <> " =>", pos: exprPos e } ] <> body.steps)
+                  }
+              _, _ -> throwError "the cases of a proof can't use guards or number, string or character patterns; use `case x == 0 of` instead"
+        )
+        { next, arms: [] }
+        alts
+      pure { next: next', steps: [ { text: indent <> "match " <> joinWith ", " texts <> " with", pos: maybe noPos _.pos (Array.head (concat arms)) } ] <> concat arms }
     _ -> case spine expr of
-      { head: Global pos (QName "Proof" "qed"), args: [] } -> pure [ { text: indent <> "ps_close", pos } ]
+      { head: Global pos (QName "Proof" "qed"), args: [] } -> pure { next, steps: [ { text: indent <> "ps_close", pos } ] }
       { head: Global pos (QName "Proof" "by"), args: [ Lit (ArrayLit used) ] } -> do
         named <- for (mapWithIndex Tuple used) \(Tuple i fact) -> do
           text <- expression ctx fact
           pure { text: indent <> "have used" <> show (i + 1) <> " := " <> text, pos: exprPos fact }
-        pure (snoc named { text: indent <> "ps_close", pos })
-      _ -> throwError "a proof must be built from `case`, `qed` and `by [...]`"
+        pure { next, steps: snoc named { text: indent <> "ps_close", pos } }
+      { head: Global pos (QName "Proof" "claim"), args: [ law, reason1, reason2 ] } -> do
+        lawText <- expression ctx law
+        let claimPos = let p = exprPos law in if p == noPos then pos else p
+        first <- go (next + 1) (indent <> "  ") reason1
+        rest <- go first.next indent reason2
+        pure
+          { next: rest.next
+          , steps: [ { text: indent <> "have claim" <> show next <> " : ps_any% " <> lawText <> " := by", pos: claimPos } ] <> first.steps <> rest.steps
+          }
+      _ -> throwError "a proof must be built from `case`, `claim`, `qed` and `by [...]`"

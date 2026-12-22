@@ -9,7 +9,7 @@ import Data.Array.NonEmpty as NonEmpty
 import Data.Foldable (all, any, foldMap, foldl, foldr)
 import Data.FunctorWithIndex (mapWithIndex)
 import Data.Int as Int
-import Data.Int.Bits (and, complement, or, shl, shr, xor)
+import Data.Int.Bits (and, complement, or, shl, shr, xor, zshr)
 import Data.Maybe (Maybe(..))
 import Data.Number as Number
 import Data.String (Pattern(..), Replacement(..))
@@ -17,7 +17,7 @@ import Data.String as String
 import Data.String.CodeUnits as Units
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..), fst)
-import Proof (Theorem, holds, qed, theorem)
+import Proof (Theorem, holds, qed, theorem, (===))
 
 arrays :: Boolean
 arrays =
@@ -129,6 +129,11 @@ ints =
     && complement 0 == -1
     && shl 1 (-1) == bottom
     && shr (-8) 33 == -4
+    && zshr (-1) 0 == -1
+    && zshr (-1) 1 == top
+    && zshr (-8) 33 == 2147483644
+    && zshr bottom (-1) == 1
+    && zshr bottom 32 == bottom
 
 intsHold :: Theorem
 intsHold = theorem (holds ints) qed
@@ -160,3 +165,18 @@ numbersHold = theorem (holds numbers) qed
 -- | True for any comparison.
 sortKeepsLength :: forall a. Ord a => Array a -> Theorem
 sortKeepsLength xs = theorem (holds (Array.length (Array.sort xs) == Array.length xs)) qed
+
+-- | Algebraic library laws proved directly from Models.lean lemmas.
+trimIdempotent :: String -> Theorem
+trimIdempotent s = theorem (String.trim (String.trim s) === String.trim s) qed
+
+arrayEqRefl :: Array Int -> Theorem
+arrayEqRefl xs = theorem (holds (xs == xs)) qed
+
+arrayLengthAppend :: forall a. Array a -> Array a -> Theorem
+arrayLengthAppend xs ys = theorem (Array.length (xs <> ys) === Array.length xs + Array.length ys) qed
+
+partitionLengths :: (Int -> Boolean) -> Array Int -> Theorem
+partitionLengths f xs = theorem
+  (Array.length (Array.partition f xs).yes + Array.length (Array.partition f xs).no === Array.length xs)
+  qed

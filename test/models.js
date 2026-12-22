@@ -59,6 +59,7 @@ const functions = {
   "Data.Number.round": [number, number],
   "Data.Int.Bits.shl": [int, int, int],
   "Data.Int.Bits.shr": [int, int, int],
+  "Data.Int.Bits.zshr": [int, int, int],
   "Data.Enum.fromCharCode": [int, char],
   "Data.Array.index": [ints, small, maybe(int)],
   "Data.Array.insertAt": [small, int, ints, maybe(ints)],
@@ -135,6 +136,15 @@ test("the models give what the libraries give", async () => {
       if (!applies(...args)) continue;
       const value = f.length > 1 ? f(...args) : args.reduce((g, x) => g(x), f);
       cases.push({ lean: `«PS-».${home}«${short}» ${types.map((t, k) => t.lean(args[k])).join(" ")}`, js: result.text(value) });
+    }
+  }
+  const { zshr } = await load("Data.Int.Bits");
+  for (const x of [0, 1, -1, -8, 123456789, -123456789, 2147483647, -2147483648]) {
+    for (const y of [-33, -32, -1, 0, 1, 2, 16, 31, 32, 33, 64, 2147483647, -2147483648]) {
+      cases.push({
+        lean: `«PS-».Data.Int.Bits.«zshr» ${int.lean(x)} ${int.lean(y)}`,
+        js: int.text(zshr(x)(y)),
+      });
     }
   }
   // Many small definitions compile much faster than one big one or thousands of commands.

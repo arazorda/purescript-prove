@@ -81,11 +81,31 @@ explain text = message
     | otherwise = plainNames (maybe text ("not proved. What is left to show:\n" <> _) (stripPrefix (Pattern "unsolved goals\n") text))
 
 plainNames :: String -> String
-plainNames = replaceAll (Pattern "_root_.") (Replacement "")
-  <<< replace (everywhere "[«»]") ""
-  -- Lean leaves out the start of names from the module at hand.
-  <<< replace (everywhere "\\b(?!Int32\\.|UInt16\\.)(?:[A-Z][A-Za-z0-9_']*\\.)+(?=[A-Za-z_«])") ""
-  <<< replace (everywhere "«PS-»\\.(?:(?:«[^»]*»|[A-Za-z0-9_']+)\\.)*(«[^»]*»|[A-Za-z0-9_'✝]+)") "$1"
+plainNames =
+  -- Clean internal record constructor syntax before generic prefix stripping removes the record shape.
+  replace (everywhere "(?:«PS-»\\.)?«?(\\{[^»}]*\\})»?\\.mk\\b") "$1"
+    >>> replace (everywhere "(?:«PS-»\\.)?«?Proof»?\\.«?equals»?\\b") "(===)"
+    >>> replace (everywhere "(?:«PS-»\\.)?«?Proof»?\\.«?implies»?\\b") "(==>)"
+    >>> replace (everywhere "(?:«PS-»\\.)?«?Proof»?\\.«?holds»?\\b") "holds"
+    >>> replace (everywhere "«PS-»\\.(?:(?:«[^»]*»|[A-Za-z0-9_']+)\\.)*(«[^»]*»|[A-Za-z0-9_'✝]+)") "$1"
+    -- Simplify specialized instance names like `«lessThan.Data.Ord.ordInt»` before stripping module prefixes.
+    >>> replace (everywhere "«([a-z][A-Za-z0-9_']*)\\.(?:[A-Z][A-Za-z0-9_']*\\.)+[a-z][A-Za-z0-9_']*»") "$1"
+    -- Lean leaves out the start of names from the module at hand.
+    >>> replace (everywhere "\\b(?!Int32\\.|UInt16\\.)(?:[A-Z][A-Za-z0-9_']*\\.)+(?=[A-Za-z_«])") ""
+    >>> replace (everywhere "[«»]") ""
+    >>> replaceAll (Pattern "_root_.") (Replacement "")
+    >>> replace (everywhere "\\b([A-Z][A-Za-z0-9_']*)\\$Dict\\b") "$1"
+    >>> replace (everywhere "\\beq(?:Int|Number|Boolean|String|Char)Impl\\b") "(==)"
+    >>> replace (everywhere "\\bboolNot\\b") "not"
+    >>> replace (everywhere "\\bboolConj\\b") "(&&)"
+    >>> replace (everywhere "\\bboolDisj\\b") "(||)"
+    >>> replace (everywhere "\\b(?:int|num)Add\\b") "(+)"
+    >>> replace (everywhere "\\b(?:int|num)Sub\\b") "(-)"
+    >>> replace (everywhere "\\b(?:int|num)Mul\\b") "(*)"
+    >>> replace (everywhere "\\b(?:int|num)Div\\b") "(/)"
+    >>> replace (everywhere "\\bintMod\\b") "mod"
+    >>> replace (everywhere "\\bconcat(?:String|Array)\\b") "(<>)"
+    >>> replace (everywhere "\\barrayMap\\b") "map"
 
 everywhere :: String -> Regex
 everywhere pattern = unsafeRegex pattern global

@@ -76,6 +76,43 @@ main = report $ parSequence_
       case runJudge [ err 2 "missing cases", err 3 "Unknown constant `«PS-».M.bad`" ] of
         Right r -> equal "cascade suppressed after earlier error" [ "missing cases", "depends on something that wasn't proved" ] (map _.message r.failures)
         Left e -> holds ("unexpected error: " <> e) false
+      -- Unsolved goal diagnostics clean up internal prefixes, operators, Proof helpers, dicts, and record constructors.
+      let
+        rawGoal = joinWith "\n"
+          [ "unsolved goals"
+          , "dictEq : «PS-».Data.Eq.Eq$Dict A"
+          , "x y : Int32"
+          , "b : Bool"
+          , "⊢ «PS-».Proof.holds («PS-».Data.HeytingAlgebra.boolNot («PS-».Data.Eq.eqIntImpl x y))"
+          ]
+        expectedGoal = joinWith "\n"
+          [ "not proved. What is left to show:"
+          , "dictEq : Eq A"
+          , "x y : Int32"
+          , "b : Bool"
+          , "⊢ holds (not ((==) x y))"
+          ]
+      case runJudge [ err 3 rawGoal ] of
+        Right r -> equal "formats leaked Eq/boolNot/holds/Dict names" [ expectedGoal ] (map _.message r.failures)
+        Left e -> holds ("unexpected error: " <> e) false
+      let
+        recordGoal = joinWith "\n"
+          [ "unsolved goals"
+          , "⊢ «PS-».Proof.equals («PS-».«{age, name}».mk 1 \"a\") («{age, name}».mk Int32.minValue \"b\")"
+          ]
+        expectedRecordGoal = joinWith "\n"
+          [ "not proved. What is left to show:"
+          , "⊢ (===) ({age, name} 1 \"a\") ({age, name} Int32.minValue \"b\")"
+          ]
+      case runJudge [ err 3 recordGoal ] of
+        Right r -> equal "formats Proof.equals and record constructors while preserving Int32.*" [ expectedRecordGoal ] (map _.message r.failures)
+        Left e -> holds ("unexpected error: " <> e) false
+      case runJudge [ err 3 "unsolved goals\n⊢ «PS-».Data.Ord.«lessThan.Data.Ord.ordInt» x y = true" ] of
+        Right r -> equal "strips specialized instance suffix" [ "not proved. What is left to show:\n⊢ lessThan x y = true" ] (map _.message r.failures)
+        Left e -> holds ("unexpected error: " <> e) false
+      case runJudge [ err 3 "unsolved goals\n⊢ Data.Array.sortBy dictOrd.compare xs.reverse = Data.Array.sortBy dictOrd.compare xs" ] of
+        Right r -> equal "keeps function name when stripping module prefix" [ "not proved. What is left to show:\n⊢ sortBy dictOrd.compare xs.reverse = sortBy dictOrd.compare xs" ] (map _.message r.failures)
+        Left e -> holds ("unexpected error: " <> e) false
   , test "CLI validates flags, reports missing modules, supports --version, and rebuilds missing olean" do
       ver <- run "node" [ "cli/dist/cli.js", "--version" ]
       equal ("--version failed: " <> ver.stderr) 0 ver.status

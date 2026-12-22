@@ -4,7 +4,7 @@ module Bogus.Lawless where
 import Prelude
 import Data.Array (reverse, sort)
 import Partial.Unsafe (unsafePartial)
-import Proof (Theorem, holds, qed, theorem, (===))
+import Proof (Theorem, claim, holds, qed, theorem, (===))
 
 data Odd = Odd
 
@@ -27,3 +27,7 @@ badBool b = unsafePartial case b of
 
 badBoolFalse :: Theorem
 badBoolFalse = theorem (badBool false === 2) qed
+
+falseClaim :: Int -> Theorem
+falseClaim n = theorem (n === n)
+  (claim (n === n + 1) qed qed)

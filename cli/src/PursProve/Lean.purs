@@ -1,4 +1,4 @@
--- | Has Lean check theorems: one file for each of their modules, all at the same time.
+-- | Has Lean check theorems: one cached file per theorem, checked in parallel.
 module PursProve.Lean (modelsFailed, outputFiles, prove) where
 
 import Prelude
@@ -7,14 +7,17 @@ import Control.Parallel (parTraverse)
 import Data.Argonaut.Core (stringify)
 import Data.Argonaut.Decode (decodeJson, parseJson)
 import Data.Argonaut.Encode (encodeJson)
-import Data.Array (any, filter, groupAllBy, mapMaybe, uncons, (:))
+import Data.Array (any, concatMap, filter, groupAllBy, mapMaybe, null, uncons, (:))
 import Data.Array.NonEmpty as NonEmpty
 import Data.Either (Either(..), either)
-import Data.Foldable (and, fold)
+import Data.Enum (fromEnum)
+import Data.Foldable (and, fold, foldMap)
 import Data.Function (on)
 import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
 import Data.String (Pattern(..), split, stripPrefix, trim)
+import Data.String.CodeUnits (toCharArray)
+import Data.String.CodeUnits as CodeUnits
 import Data.String.Regex (match, replace)
 import Data.String.Regex.Flags (global, noFlags)
 import Data.String.Regex.Unsafe (unsafeRegex)
@@ -43,17 +46,31 @@ prove folder modules theorems = do
     header = [ "import ps_models" ] <> options <> [ "noncomputable section" ]
     known = toolchain <> "\n" <> models
     lean = checked folder known toolchain
-    inModule group = do
-      let own = NonEmpty.toArray group
+    inTheorem loc = do
+      let own = [ loc ]
       let output = translate names modules own
-      { stdout } <- lean (homeOf (NonEmpty.head group)) [] (program header own output)
-      either fail pure (judge header own output stdout)
+      if not (null output.rejected) then
+        either fail pure (judge header own output "")
+      else do
+        { stdout } <- lean (cacheName loc.name) [] (program header own output)
+        either fail pure (judge header own output stdout)
+    ordered = concatMap NonEmpty.toArray (groupAllBy (compare `on` homeOf) theorems)
   liftEffect (Process.setEnv "LEAN_PATH" folder)
   built <- lean "ps_models" [ "-o", joinPath [ folder, "ps_models.olean" ] ] models
   when (modelsFailed built) (fail built.stdout)
-  fold <$> parTraverse inModule (groupAllBy (compare `on` homeOf) theorems)
+  fold <$> parTraverse inTheorem ordered
   where
   homeOf { name: QName home _ } = home
+
+-- | Safe, injective cache filename for a theorem (`ps_models` has no `-`).
+cacheName :: QName -> String
+cacheName (QName home short) = home <> "-" <> foldMap char (toCharArray short)
+  where
+  char c =
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' then
+      CodeUnits.singleton c
+    else
+      "_" <> show (fromEnum c) <> "_"
 
 -- | Non-error Lean JSON diagnostics (warnings or info) don't fail `ps_models`.
 modelsFailed :: { status :: Int, stdout :: String } -> Boolean

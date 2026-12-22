@@ -1,4 +1,4 @@
-module Proof (Law, Reason, Theorem, theorem, equals, (===), holds, implies, (==>), qed, by) where
+module Proof (Law, Reason, Theorem, theorem, equals, (===), holds, implies, (==>), qed, by, claim) where
 
 data Law = Law
 data Reason = Reason
@@ -25,6 +25,10 @@ qed = Reason
 -- | Follows from these theorems (a recursive call is the induction hypothesis).
 by :: Array Theorem -> Reason
 by _ = Reason
+
+-- | Proves an intermediate law, then uses it in the rest of the proof.
+claim :: Law -> Reason -> Reason -> Reason
+claim _ _ _ = Reason
 
 theorem :: Law -> Reason -> Theorem
 theorem _ _ = Theorem
