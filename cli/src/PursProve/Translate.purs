@@ -341,7 +341,7 @@ declareOne { env, path, recursive, structural } { definition: { name, pos }, var
 
 -- | How to show that a recursion ends.
 ending :: Env -> Measure -> W String
-ending env measure = (_ <> "decreasing_by all_goals ps_ends") <$> case measure of
+ending env measure = (_ <> "decreasing_by ps_ends") <$> case measure of
   Distance from to plus -> (\a b -> "termination_by (" <> b <> " - " <> a <> " + " <> show plus <> ").toUInt32.toNat ") <$> bound from <*> bound to
   Size x -> pure ("termination_by " <> quote x <> ".toInt.natAbs ")
   Length x -> pure ("termination_by " <> quote x <> ".length ")

@@ -61,9 +61,11 @@
         "path": "cli",
         "core": {
           "dependencies": [
+            "aff",
             "argonaut-codecs",
             "argonaut-core",
             "arrays",
+            "bifunctors",
             "console",
             "const",
             "effect",
@@ -74,6 +76,7 @@
             "foreign-object",
             "identity",
             "integers",
+            "lazy",
             "lists",
             "maybe",
             "newtype",
@@ -82,6 +85,7 @@
             "node-process",
             "numbers",
             "ordered-collections",
+            "parallel",
             "prelude",
             "strings",
             "transformers",

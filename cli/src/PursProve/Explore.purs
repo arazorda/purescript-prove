@@ -19,12 +19,12 @@ import Data.Either (Either(..))
 import Data.Map as Map
 import Data.Maybe (Maybe(..), maybe)
 import Data.Tuple (Tuple(..))
-import Effect (Effect)
-import Effect.Exception (throw)
+import Effect.Aff (Aff)
+import Effect.Class (liftEffect)
 import Node.Path as Path
 import PursProve.CoreFn (Module, QName(..), noPos)
 import PursProve.Docs (Docs, Ty(..))
-import PursProve.Run (packageRoot, run)
+import PursProve.Run (fail, packageRoot, run)
 import PursProve.Translate (Loc)
 
 -- | The kind is "orders" or "states", as explore/main.mjs takes it.
@@ -54,13 +54,13 @@ checksIn { core, docs } = Map.toUnfoldable docs.values # mapMaybe \(Tuple name t
     _ -> Nothing
   posOf name = maybe noPos _.pos (find (\b -> b.name == name) (concatMap _.binds core.groups))
 
-explore :: String -> Limits -> Array Check -> Effect (Array { loc :: Loc, verdict :: Verdict })
+explore :: String -> Limits -> Array Check -> Aff (Array { loc :: Loc, verdict :: Verdict })
 explore output { orders, states, samples, seed } checks = do
-  root <- packageRoot
+  root <- liftEffect packageRoot
   result <- run "node" [ Path.concat [ root, "explore", "main.mjs" ], stringify (encodeJson { output, samples, seed, checks: map request checks }) ]
   case decodeJson =<< parseJson result.stdout of
     Right results -> pure (zipWith (\{ loc } r -> { loc, verdict: verdict r }) checks results)
-    Left e -> throw ("The checks didn't run\n" <> result.stderr <> printJsonDecodeError e)
+    Left e -> fail ("The checks didn't run\n" <> result.stderr <> printJsonDecodeError e)
   where
   request { kind, loc: { name: QName module_ name } } = { module: module_, name, kind, limit: if kind == "orders" then orders else states }
 

@@ -2,39 +2,46 @@ module PursProve.Main (main) where
 
 import Prelude
 
+import Control.Parallel (parallel, sequential)
 import Data.Argonaut.Core (Json)
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, printJsonDecodeError)
 import Data.Argonaut.Decode.Parser (parseJson)
 import Data.Array (concatMap, drop, elem, filter, filterA, mapMaybe, null, snoc)
 import Data.Array as Array
-import Data.Array.NonEmpty as NonEmpty
+import Data.Bifunctor (lmap)
 import Data.Either (Either(..), either)
-import Data.Foldable (for_)
+import Data.Foldable (and, for_)
+import Data.FunctorWithIndex (mapWithIndex)
 import Data.Int as Int
+import Data.Lazy (defer, force)
 import Data.List (List(..), fromFoldable, (:))
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
 import Data.Set as Set
-import Data.String (Pattern(..), joinWith, split, stripPrefix, stripSuffix, trim)
-import Data.String.Regex (match, replace, replace', test)
-import Data.String.Regex.Flags (global, noFlags)
+import Data.String (Pattern(..), contains, joinWith, split, stripPrefix, stripSuffix)
+import Data.String.Regex (replace', test)
+import Data.String.Regex.Flags (noFlags)
 import Data.String.Regex.Unsafe (unsafeRegex)
 import Data.Traversable (for, traverse)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Effect.Console (error, log)
-import Effect.Exception (message, throw, try)
+import Effect.Aff (Aff, runAff_)
+import Effect.Class (liftEffect)
+import Effect.Console as Console
+import Effect.Class.Console (log)
+import Effect.Exception (message, throw)
 import Node.Encoding (Encoding(..))
 import Node.FS.Perms (all, mkPerms)
 import Node.FS.Sync (exists, mkdir', readTextFile, readdir, writeTextFile)
 import Node.Process as Process
-import PursProve.Check (Report, judge, program, render)
+import PursProve.Check (render)
 import PursProve.CoreFn (decodeModule)
 import PursProve.Docs (decodeDocs, openPrefix)
 import PursProve.Env (Loaded, closure)
 import PursProve.Explore (Limits, checksIn, explore, usesChecks)
-import PursProve.Run (packageRoot, run)
-import PursProve.Translate (Loc, theoremsIn, translate)
+import PursProve.Lean (prove)
+import PursProve.Run (fail, run)
+import PursProve.Translate (theoremsIn)
 
 type Options = { output :: String, package :: Maybe String, modules :: Array String, limits :: Limits }
 
@@ -59,12 +66,11 @@ main :: Effect Unit
 main = do
   args <- drop 2 <$> Process.argv
   if elem "--help" args then log usage
-  else do
-    result <- try (maybe (throw usage) check (parse defaults (fromFoldable args)))
-    case result of
-      Left e -> error (message e) *> Process.exit' 2
-      Right ok -> unless ok (Process.exit' 1)
+  else runAff_ finish (maybe (fail usage) check (parse defaults (fromFoldable args)))
   where
+  finish = case _ of
+    Left e -> Console.error (message e) *> Process.exit' 2
+    Right ok -> unless ok (Process.exit' 1)
   defaults = { output: ".purs-prove/output", package: Nothing, modules: [], limits: { orders: 100000, states: 1000000, samples: 0, seed: 1 } }
 
 parse :: Options -> List String -> Maybe Options
@@ -79,66 +85,58 @@ parse options = case _ of
   name : rest | isNothing (stripPrefix (Pattern "-") name) -> parse options { modules = snoc options.modules name } rest
   _ -> Nothing
 
-check :: Options -> Effect Boolean
+check :: Options -> Aff Boolean
 check options = do
   modules <- load options
   let
     chosen = if null options.modules then Array.fromFoldable (Map.values modules) else mapMaybe (flip Map.lookup modules) options.modules
     theorems = concatMap theoremsIn chosen
     checks = concatMap checksIn chosen
-  when (null theorems && null checks) (throw "No theorems or checks found")
-  report <- if null theorems then pure { proved: [], failures: [], assumed: [], partial: [] } else prove options modules theorems
-  verdicts <- if null checks then pure [] else explore options.output options.limits checks
+  when (null theorems && null checks) (fail "No theorems or checks found")
+  { report, verdicts } <- sequential $ { report: _, verdicts: _ }
+    <$> parallel (if null theorems then mempty else prove (options.output <> "/.prove") modules theorems)
+    <*> parallel (if null checks then mempty else explore options.output options.limits checks)
   let { ok, text } = render report verdicts
   log text
   pure ok
 
-prove :: Options -> Loaded -> Array Loc -> Effect Report
-prove options modules theorems = do
-  root <- packageRoot
-  models <- readTextFile UTF8 (root <> "/lean/Models.lean")
-  toolchain <- trim <$> readTextFile UTF8 (root <> "/lean-toolchain")
-  let
-    nameIn = match (unsafeRegex "^(?:@\\[.*?\\] )?(?:def|abbrev|opaque|inductive|structure) ((?:«[^»]*»|[\\w.'])+)" noFlags) >=> flip NonEmpty.index 1 >=> identity
-    names = map (replace (unsafeRegex "[«»]" global) "") (mapMaybe nameIn (split (Pattern "\n") models))
-    output = translate (Set.fromFoldable names) modules theorems
-    file = options.output <> "/.prove/Proofs.lean"
-  writeTextFile UTF8 file (program models theorems output)
-  -- Lean's version is pinned, because its automation changes between releases.
-  { stdout, stderr } <- run "elan" [ "run", "--install", toolchain, "lean", "--json", "-DmaxErrors=0", file ]
-  when (stdout == "") (throw ("Lean didn't run\n" <> stderr))
-  either throw pure (judge models theorems output stdout)
-
 -- | Compiles the project, and reads the modules with theorems and checks, and everything
 -- | that those with theorems import.
-load :: Options -> Effect Loaded
+load :: Options -> Aff Loaded
 load options = do
-  void (succeed "spago" ([ "fetch", "--quiet" ] <> package))
-  globs <- succeed "spago" ([ "sources", "--json", "--quiet" ] <> package) >>= parsed decodeJson "Spago's list of sources"
+  globs <- succeed "spago" ([ "sources", "--json", "--quiet" ] <> package) >>= orThrow <<< parsed decodeJson "Spago's list of sources"
+  let downloaded = filter (contains (Pattern ".spago/p/")) (mapMaybe (stripSuffix (Pattern "/**/*.purs")) globs)
+  present <- liftEffect (traverse exists downloaded)
+  unless (and present) (void (succeed "spago" ([ "fetch", "--quiet" ] <> package)))
   -- Spago won't let the compiler write anything but JavaScript. A separate folder leaves
   -- `output` alone.
   compile globs
-  mkdir' open { recursive: true, mode: mkPerms all all all }
-  folders <- readdir options.output
-  cores <- filterA (\n -> exists (options.output <> "/" <> n <> "/corefn.json")) (filter (isNothing <<< stripPrefix (Pattern openPrefix)) folders)
-    >>= traverse (flip (readJson decodeModule) "corefn.json")
-    -- Folders of deleted modules stay behind.
-    >>= filterA (\core -> exists core.path)
+  liftEffect (mkdir' open { recursive: true, mode: mkPerms all all all })
+  folders <- liftEffect (readdir options.output >>= filterA (\n -> exists (options.output <> "/" <> n <> "/corefn.json")) <<< filter (isNothing <<< stripPrefix (Pattern openPrefix)))
+  texts <- Map.fromFoldable <$> for folders \name -> Tuple name <$> textOf name "corefn.json"
   let
-    byName = Map.fromFoldable (map (\core -> Tuple core.name core) cores)
-    named f = Set.fromFoldable (map _.name (filter f cores))
-    imports name = maybe Set.empty (Set.fromFoldable <<< filter (flip Map.member byName) <<< _.imports) (Map.lookup name byName)
+    -- Most modules never have to be parsed.
+    cores = mapWithIndex (\name text -> defer \_ -> parsed decodeModule name text) texts
+    imports name = case force <$> Map.lookup name cores of
+      Just (Right core) -> Set.fromFoldable (filter (flip Map.member cores) core.imports)
+      _ -> Set.empty
+    mentionsProof name = maybe false (contains (Pattern "\"moduleName\":[\"Proof\"")) (Map.lookup name texts)
+  starts <- traverse (orThrow <<< force) (Array.fromFoldable (Map.values (Map.filterKeys mentionsProof cores)))
+    -- Folders of deleted modules stay behind.
+    >>= filterA (\core -> liftEffect (exists core.path))
+  let
+    named f = Set.fromFoldable (map _.name (filter f starts))
     needed = Set.union (closure imports (named (elem "Proof" <<< _.imports))) (named usesChecks)
-    found = Map.filterKeys (flip Set.member needed) byName
-  copies <- for (Array.fromFoldable found) copyOf
+  found <- traverse (orThrow <<< force) (Map.filterKeys (flip Set.member needed) cores)
+  copies <- liftEffect (for (Array.fromFoldable found) copyOf)
   compile (globs <> copies)
-  for found \core -> { core, docs: _ } <$> readJson decodeDocs (openPrefix <> core.name) "docs.json"
+  for found \core -> { core, docs: _ } <$> (orThrow <<< parsed decodeDocs core.name =<< textOf (openPrefix <> core.name) "docs.json")
   where
   package = maybe [] (\name -> [ "-p", name ]) options.package
   compile files = void (succeed "purs" ([ "compile", "--codegen", "corefn,docs,js", "--output", options.output ] <> files))
   succeed program' args = do
     result <- run program' args
-    when (result.status /= 0) (throw (program' <> " failed\n" <> result.stdout <> result.stderr))
+    when (result.status /= 0) (fail (program' <> " failed\n" <> result.stdout <> result.stderr))
     pure result.stdout
 
   -- The compiler only describes what a module exports. To learn the types of the rest, it
@@ -158,8 +156,10 @@ load options = do
       when isForeign (writeTextFile UTF8 (file <> ".js") =<< readTextFile UTF8 (path <> ".js"))
     pure (file <> ".purs")
 
-  readJson :: forall a. (Json -> Either JsonDecodeError a) -> String -> String -> Effect a
-  readJson decode folder name = let path = joinWith "/" [ options.output, folder, name ] in parsed decode path =<< readTextFile UTF8 path
+  textOf folder file = liftEffect (readTextFile UTF8 (joinWith "/" [ options.output, folder, file ]))
 
-  parsed :: forall a. (Json -> Either JsonDecodeError a) -> String -> String -> Effect a
-  parsed decode what = either (\e -> throw (what <> ": " <> printJsonDecodeError e)) pure <<< (decode <=< parseJson)
+  parsed :: forall a. (Json -> Either JsonDecodeError a) -> String -> String -> Either String a
+  parsed decode what = lmap (\e -> what <> ": " <> printJsonDecodeError e) <<< (decode <=< parseJson)
+
+  orThrow :: forall a. Either String a -> Aff a
+  orThrow = either fail pure

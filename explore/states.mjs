@@ -259,7 +259,7 @@ const changes = (before, after) => {
 };
 
 // Goes on at random. Returns the first thing that is wrong, with as few steps as it can.
-const sample = async (machine, goals, samples, random) => {
+const sample = (machine, goals, samples, random) => {
   for (let i = 0; i < samples; i++) {
     const start = machine.start[random(machine.start.length)];
     const walk = (choose) => brokenBy(() => new Search(machine, goals).walk(start, choose));
@@ -280,7 +280,7 @@ const sample = async (machine, goals, samples, random) => {
   }
 };
 
-export const explore = async (check, { limit, samples = 0, seed = 1 }) => {
+export const explore = (check, { limit, samples = 0, seed = 1 }) => {
   const machine = check((m) => m);
   const goals = new Set(machine.rules.filter((r) => r.kind === "canReach"));
   const search = new Search(machine, goals);
@@ -297,7 +297,7 @@ export const explore = async (check, { limit, samples = 0, seed = 1 }) => {
   if (samples === 0) {
     return failed(`not finished: nothing is wrong with the first ${amount}, but there are more. Give it fewer actions, limit it with \`onlyWhile\`, raise \`--states\`, or try some of the others with \`--samples\``);
   }
-  const found = await sample(machine, goals, samples, generator(seed));
+  const found = sample(machine, goals, samples, generator(seed));
   if (found) return failed(found.text);
   const all = `${amount} and ${count(samples, "random run")}`;
   const [unseen] = goals;

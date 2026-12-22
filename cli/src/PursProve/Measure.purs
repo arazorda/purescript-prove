@@ -30,6 +30,8 @@ data Measure
   -- | What Lean finds.
   | Auto
 
+derive instance Eq Measure
+
 -- | Whether every call is on a part of an argument, which Lean sees by itself.
 isStructural :: Array QName -> Array Param -> Expr -> Boolean
 isStructural group params body =
@@ -65,7 +67,7 @@ partsOf vars body = closure next (Set.unions (map next (fromFoldable vars)))
 
 -- | Guesses for one function, best first.
 measures :: Array QName -> Array Param -> Expr -> Array Measure
-measures group params body = concatMap guesses changing <> [ Auto ] <> (if length datas > 1 then [ Total datas ] else [])
+measures group params body = nubEq (concatMap guesses changing) <> [ Auto ] <> (if length datas > 1 then [ Total datas ] else [])
   where
   calls = callsIn group body
   changing = mapMaybe (\(Tuple i p) -> { p, given: _ } <$> given (mapMaybe (_ `index` i) calls) p) (mapWithIndex Tuple params)
@@ -77,21 +79,27 @@ measures group params body = concatMap guesses changing <> [ Auto ] <> (if lengt
     _ -> false
 
   guesses { p: { name, type_ }, given: args } = case type_ of
-    TCon (QName "Prim" "Int") -> (if any (steps "sub") args then distances (flip Distance) else []) <> (if any (steps "add") args then distances Distance else []) <> [ Size name ]
+    TCon (QName "Prim" "Int") -> (if any (steps "sub") args then distances (flip Distance) [ "lessThan", "greaterThanOrEq" ] else []) <> (if any (steps "add") args then distances Distance [ "greaterThan", "lessThanOrEq" ] else []) <> [ Size name ]
     TApp (TCon (QName "Prim" "Array")) _ -> [ Length name ]
     _ -> []
     where
     steps op e = case spine e of
       { head: Global _ (QName _ member), args: [ _, a, _ ] } -> member == op && a == Local name
       _ -> false
-    distances f = concatMap (\bound -> map (f (Local name) bound) [ 0, 1 ]) (nubEq (concatMap bounds (everything body) <> [ Lit (IntLit "0") ]))
-    -- What the variable is compared with.
+    -- `past` are the comparisons that let it take one more step from the bound itself.
+    distances f past = map (\{ op, bound } -> f (Local name) bound (if elem op past then 1 else 0)) (concatMap bounds (everything body))
+      <> [ f (Local name) (Lit (IntLit "0")) 0 ]
+    -- What the variable is compared with, and how when it is on the left.
     bounds e = case spine e of
-      { head: Global _ (QName "Data.Eq" _), args: [ _, a, b ] } -> between a b
-      { head: Global _ (QName "Data.Ord" _), args: [ _, a, b ] } -> between a b
+      { head: Global _ (QName home op), args: [ _, a, b ] } | home == "Data.Eq" || home == "Data.Ord" ->
+        if a == Local name && isFixed b then [ { op, bound: b } ]
+        else if b == Local name && isFixed a then [ { op: turned op, bound: a } ]
+        else []
       _ -> []
-    between a b
-      | a == Local name && isFixed b = [ b ]
-      | b == Local name && isFixed a = [ a ]
-      | otherwise = []
+    turned = case _ of
+      "lessThan" -> "greaterThan"
+      "greaterThan" -> "lessThan"
+      "lessThanOrEq" -> "greaterThanOrEq"
+      "greaterThanOrEq" -> "lessThanOrEq"
+      op -> op
     isFixed e = all (\y -> y /= name && any (\p -> p.name == y) params) (freeLocals e) && not (any (_ `elem` group) (globals e))

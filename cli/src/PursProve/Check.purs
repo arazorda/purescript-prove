@@ -21,6 +21,7 @@ import PursProve.Write (globalName)
 
 type Failure = { loc :: Loc, message :: String }
 
+-- | What two modules both rely on is in the reports of both.
 type Report =
   { proved :: Array QName
   , failures :: Array Failure
@@ -31,21 +32,21 @@ type Report =
   }
 
 -- | The Lean file, which ends by asking what each theorem rests on.
-program :: String -> Array Loc -> Output -> String
-program models theorems output = joinWith "\n"
-  ([ models ] <> map _.text output.lines <> map (\t -> "#print axioms " <> globalName t.name) (accepted theorems output) <> [ "" ])
+program :: Array String -> Array Loc -> Output -> String
+program header theorems output = joinWith "\n"
+  (header <> map _.text output.lines <> map (\t -> "#print axioms " <> globalName t.name) (accepted theorems output) <> [ "" ])
 
 accepted :: Array Loc -> Output -> Array Loc
 accepted theorems output = filter (\t -> not (elem t.name (map _.loc.name output.rejected))) theorems
 
 -- | A theorem counts as proved only when Lean says which axioms it rests on, and they
 -- | are all standard. One with an error rests on another.
-judge :: String -> Array Loc -> Output -> String -> Either String Report
-judge models theorems output stdout = case traverse (decodeJson <=< parseJson) (filter (_ /= "") (split (Pattern "\n") stdout)) of
+judge :: Array String -> Array Loc -> Output -> String -> Either String Report
+judge header theorems output stdout = case traverse (decodeJson <=< parseJson) (filter (_ /= "") (split (Pattern "\n") stdout)) of
   Left e -> Left ("Lean's output wasn't understood: " <> printJsonDecodeError e <> "\n" <> stdout)
   Right (messages :: Array { severity :: String, data :: String, pos :: { line :: Int } }) ->
     let
-      before = length (split (Pattern "\n") models)
+      before = length header
       locOf m = _.loc <$> index output.lines (m.pos.line - before - 1)
       isSound i = maybe false (standardAxioms <<< _.data) (find (\m -> m.pos.line == before + length output.lines + 1 + i && m.severity == "information") messages)
       { yes, no } = partition _.sound (mapWithIndex (\i loc -> { loc, sound: isSound i }) (accepted theorems output))
@@ -60,7 +61,7 @@ judge models theorems output stdout = case traverse (decodeJson <=< parseJson) (
         { proved: map _.loc.name yes
         , failures: failures <> map (\{ loc } -> { loc, message: "depends on something that wasn't proved" }) unexplained
         , assumed: output.assumed
-        , partial: nubEq (mapMaybe (\m -> if m.data == "ps_partial" then _.name <$> locOf m else Nothing) messages)
+        , partial: mapMaybe (\m -> if m.data == "ps_partial" then _.name <$> locOf m else Nothing) messages
         }
       else Left ("Lean rejected the translation. This is a bug in purs-prove:\n" <> joinWith "\n" (map _.data stray))
 
@@ -98,12 +99,12 @@ render report checks = { ok: null failures, text: joinWith "\n" (lines <> concat
     Checked amount -> Just ("CHECKED " <> showQName loc.name <> " (" <> amount <> ")")
     Sampled amount -> Just ("SAMPLED " <> showQName loc.name <> " (" <> amount <> ")")
     Failed _ -> Nothing
-  failures = report.failures <> mapMaybe failed checks
+  failures = nubEq report.failures <> mapMaybe failed checks
   failed { loc, verdict } = case verdict of
     Failed message -> Just { loc, message }
     _ -> Nothing
-  trusted = listed "Taken to be pure functions, because they are foreign: " report.assumed
-    <> listed "May run forever for some arguments, and the proofs only cover the others: " report.partial
+  trusted = listed "Taken to be pure functions, because they are foreign: " (nubEq report.assumed)
+    <> listed "May run forever for some arguments, and the proofs only cover the others: " (nubEq report.partial)
   listed what names = if null names then [] else [ "", what <> joinWith ", " (map showQName names) ]
   detail { loc, message } = [ "", loc.path <> place loc.pos <> "  " <> showQName loc.name ] <> map ("    " <> _) (split (Pattern "\n") message)
   place pos = if pos == noPos then "" else ":" <> show pos.line <> ":" <> show pos.column

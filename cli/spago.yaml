@@ -2,10 +2,12 @@ package:
   name: prove-cli
   description: Checks theorems written with the prove library
   dependencies:
+    - aff
     - argonaut-codecs
     - argonaut-core
     - arrays
     - console
+    - bifunctors
     - const
     - effect
     - enums
@@ -15,6 +17,7 @@ package:
     - foreign-object
     - identity
     - integers
+    - lazy
     - lists
     - maybe
     - numbers
@@ -22,6 +25,7 @@ package:
     - node-path
     - node-process
     - ordered-collections
+    - parallel
     - prelude
     - strings
     - newtype

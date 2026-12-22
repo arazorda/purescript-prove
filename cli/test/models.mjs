@@ -144,10 +144,17 @@ test("the models give what the libraries give", async () => {
     return `def c${k} (_ : Unit) : List String := [${texts.join(",\n ")}]\n#eval IO.println ("\\n".intercalate (c${k} ()))`;
   });
   mkdirSync(".purs-prove", { recursive: true });
-  const file = ".purs-prove/Models.lean";
-  writeFileSync(file, [readFileSync("lean/Models.lean", "utf8"), printing, ...chunks].join("\n"));
+  const models = readFileSync("lean/Models.lean", "utf8");
   const toolchain = readFileSync("lean-toolchain", "utf8").trim();
-  const { stdout } = await promisify(execFile)("elan", ["run", toolchain, "lean", file], { maxBuffer: 1e9 }).catch((e) => e);
-  const lines = stdout.trimEnd().split("\n");
+  const share = Math.ceil(chunks.length / 4);
+  const outputs = await Promise.all(
+    [0, 1, 2, 3].map(async (n) => {
+      const file = `.purs-prove/Models${n}.lean`;
+      writeFileSync(file, [models, printing, ...chunks.slice(n * share, (n + 1) * share)].join("\n"));
+      const { stdout } = await promisify(execFile)("elan", ["run", toolchain, "lean", file], { maxBuffer: 1e9 }).catch((e) => e);
+      return stdout.trimEnd().split("\n");
+    }),
+  );
+  const lines = outputs.flat();
   cases.forEach((c, i) => assert.equal(lines[i], c.js, c.lean));
 });

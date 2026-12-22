@@ -685,6 +685,10 @@ elab "ps_same" : tactic => withMainContext do
   unless ← ofExceptKernelException (Kernel.isDefEq (← getEnv) {} a b) do throwError "not the same"
   closeMainGoal `ps_same (← mkEqRefl a)
 
+elab "ps_closed" : tactic => withMainContext do
+  let goal ← instantiateMVars (← getMainTarget)
+  if goal.hasFVar || goal.hasMVar then throwError "not closed"
+
 -- Unlike `first`, this survives running out of steps.
 elab "ps_quietly " t:tacticSeq : tactic => do
   let before ← saveState
@@ -738,15 +742,22 @@ elab "ps_loop" : tactic => withMainContext do
   replaceMainGoal [g]
   evalTactic (← `(tactic| fun_induction $(mkIdent (`_root_ ++ name)) $args*))
 
+-- Writes out loops for as long as there are any. A hundred rounds take a few percent of the
+-- steps that it gets, so what runs out of them most likely goes on forever.
+elab "ps_compute" : tactic =>
+  withTheReader Core.Context (fun context => { context with maxHeartbeats := context.maxHeartbeats / 4 }) do
+    evalTactic (← `(tactic| ps_quietly ((try simp_all); (repeat ps_unfold); first | done | ps_same | grind)))
+
 -- Lean's automation, from the quickest to the most thorough. When none of it works, the
 -- last steps leave the simplified goal behind for the error message.
 macro "ps_close" : tactic => `(tactic| first
   | ps_same
+  | (ps_closed; ps_compute)
   | grind
   | decide +kernel
   | ps_quietly ((try simp); ps_loop <;> grind)
-  | ps_quietly (simp_all; first | done | grind)
-  | ps_quietly ((try simp_all); (repeat ps_unfold); first | done | ps_same | grind)
+  | ps_quietly (simp_all <;> grind)
+  | ((fail_if_success ps_closed); ps_compute)
   | ps_quietly (simp_all [js.bind_handle, js.catch_handle, js.pure_handle, js.throw_handle, js.handle_same, js.handle_unit, js.handle_handle]; done)
   | ps_quietly (grind [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, js.div_toInt, js.mod_toInt, Int32.lt_iff_toInt_lt, Int32.le_iff_toInt_le])
   | simp_all
@@ -765,13 +776,10 @@ theorem js.toUInt32_toNat (q : Int32) : (q.toUInt32.toNat : Int) = q.toInt % 429
   simp only [Int.bmod]; omega
 theorem js.toUInt32_lt (p q : Int32) : (p.toUInt32.toNat < q.toUInt32.toNat) ↔ p.toInt % 4294967296 < q.toInt % 4294967296 := by
   rw [← js.toUInt32_toNat, ← js.toUInt32_toNat]; omega
-theorem js.step (m m' : Int32) (h : m' = m - 1) (h0 : m ≠ 0) : m'.toUInt32.toNat < m.toUInt32.toNat := by
-  subst h; grind [js.toUInt32_lt]
-macro "ps_ends" : tactic => `(tactic| first
+macro "ps_smaller" : tactic => `(tactic| first
   | decreasing_tactic
   | grind [js.toUInt32_lt, List.length_filter_le, js.filter_size]
-  | exact js.step _ _ (by grind) (by grind)
-  | (simp_all; done)
-  | (simp_all; grind [js.toUInt32_lt, List.length_filter_le, js.filter_size])
-  | fail "failed to prove termination")
+  | (simp_all <;> grind [js.toUInt32_lt, List.length_filter_le, js.filter_size]))
+-- Doesn't look at the other calls after one that isn't on something smaller.
+macro "ps_ends" : tactic => `(tactic| first | (all_goals ps_smaller) | fail "failed to prove termination")
 end «PS-»

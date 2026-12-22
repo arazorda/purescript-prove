@@ -19,9 +19,9 @@ export const generator = (seed) => {
 
 // Leaves out what it can from the `list` of what was found. `attempt` gets a shorter one,
 // and returns what it finds then, or nothing if that won't do.
-export const shorten = async (found, attempt) => {
+export const shorten = (found, attempt) => {
   for (let i = 0; i < found.list.length; ) {
-    const again = await attempt(found.list.toSpliced(i, 1));
+    const again = attempt(found.list.toSpliced(i, 1));
     if (again?.list.length < found.list.length) found = again;
     else i++;
   }

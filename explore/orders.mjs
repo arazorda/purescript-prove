@@ -13,8 +13,10 @@ const START_OF_TIME = Date.UTC(2000, 0, 1);
 
 const { setImmediate: realSetImmediate, Date: RealDate } = globalThis;
 
-// Promises settle between two steps, and Node reports those that nobody handles.
-const settled = () => new Promise((resolve) => realSetImmediate(resolve));
+// Lets promises settle between two steps, and has Node report those that nobody handles.
+// Going through the event loop does that too, but takes most of the time. This does nothing
+// while a promise is being settled, so the search has to start from outside of one.
+const settle = () => process._tickCallback();
 
 class Run {
   clock = new Clock();
@@ -99,9 +101,9 @@ class Run {
     this.fire(event);
   }
 
-  async all() {
+  all() {
     while (true) {
-      await settled();
+      settle();
       for (const { name, condition } of this.conditions) this.guard(() => condition() || this.end(`"${name}" doesn't hold`));
       if (this.outcome !== undefined) break;
       this.next();
@@ -110,7 +112,7 @@ class Run {
     // `Aff` throws what a fiber failed with in a timer of its own.
     for (let event; this.outcome === "" && this.fired < MAX_STEPS && (event = this.pending.find((e) => e.after === 0)); ) {
       this.fire(event);
-      await settled();
+      settle();
     }
     return this;
   }
@@ -142,6 +144,10 @@ globalThis.setTimeout = (run, after, ...args) => timer("timer", run, after, args
 globalThis.setInterval = (run, after, ...args) => timer("timer", run, after, args, true);
 globalThis.setImmediate = (run, ...args) => timer("immediate", run, 0, args, false);
 globalThis.clearTimeout = globalThis.clearInterval = globalThis.clearImmediate = (id) => current.remove(id);
+
+// Node can't go on after an error in one of these.
+const { nextTick } = process;
+process.nextTick = (run, ...args) => nextTick(() => current.guard(() => run(...args)));
 
 globalThis.Date = class extends RealDate {
   constructor(...args) {
@@ -189,16 +195,16 @@ const runOnce = (test, given, expected, choose) => {
 
 // Runs it in random orders. Returns the first run that goes wrong, with as few detours as
 // it can.
-const sample = async (test, samples, random) => {
+const sample = (test, samples, random) => {
   // The choices that weren't the first one.
   const listed = (run) => ({ run, list: run.choices.flatMap(({ taken }, at) => (taken > 0 ? [{ at, taken }] : [])) });
   for (let i = 0; i < samples; i++) {
-    const found = await runOnce(test, [], null, random);
+    const found = runOnce(test, [], null, random);
     if (found.outcome === "") continue;
-    const best = await shorten(listed(found), async (detours) => {
+    const best = shorten(listed(found), (detours) => {
       const given = [];
       for (const { at, taken } of detours) given[at] = taken;
-      const run = await runOnce(test, given);
+      const run = runOnce(test, given);
       return run.outcome === found.outcome ? listed(run) : undefined;
     });
     return best.run;
@@ -209,8 +215,7 @@ const sample = async (test, samples, random) => {
 //
 // `test` takes what to do when it fails and when it ends with a Boolean, and returns
 // the effect that starts it.
-export const explore = async (test, { limit, samples = 0, seed = 1 }) => {
-  await settled();
+const search = (test, { limit, samples = 0, seed = 1 }) => {
   quiet = process.getActiveResourcesInfo().length;
   const failed = (text) => ({ verdict: "failed", text });
   let orders = 0;
@@ -219,10 +224,10 @@ export const explore = async (test, { limit, samples = 0, seed = 1 }) => {
     if (orders === limit) {
       const amount = count(orders, "order");
       if (samples === 0) return failed(`not finished: it holds in the first ${amount}, but there are more. Make it smaller, raise \`--orders\`, or try some of the others with \`--samples\``);
-      const found = await sample(test, samples, generator(seed));
+      const found = sample(test, samples, generator(seed));
       return found ? failed(found.shown()) : { verdict: "sampled", text: `${amount} and ${count(samples, "random run")}` };
     }
-    const { choices, outcome } = await runOnce(test, given, expected);
+    const { choices, outcome } = runOnce(test, given, expected);
     orders++;
     if (outcome !== "") return failed(current.shown());
     const taken = choices.map((c) => c.taken);
@@ -232,3 +237,14 @@ export const explore = async (test, { limit, samples = 0, seed = 1 }) => {
   }
   return { verdict: "checked", text: count(orders, "order") };
 };
+
+export const explore = (test, options) =>
+  new Promise((resolve, reject) => {
+    realSetImmediate(() => {
+      try {
+        resolve(search(test, options));
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
