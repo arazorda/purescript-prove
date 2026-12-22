@@ -50,7 +50,7 @@ class Search {
     this.told = Date.now();
     const some = (...kinds) => machine.rules.filter((r) => kinds.includes(r.kind));
     this.always = some("always");
-    this.eachStep = some("eachStep");
+    this.eachStep = some("eachStep", "follows");
     this.stops = some("stopsOnlyWhen");
     this.goals = some("canReach");
     this.lasting = some("eventually", "leadsTo", "settles");
@@ -96,6 +96,13 @@ class Search {
     for (const r of this.always) {
       if (!r.state(state)) return { id, wrong: { kind: "always", name: r.name, story: this.path(id) } };
     }
+    if (parent < 0) {
+      for (const r of this.eachStep) {
+        if (r.kind !== "follows" || r.state(state)) continue;
+        const note = `In the design that is ${r.view(state)}, and it doesn't start there`;
+        return { id, wrong: { kind: r.kind, name: r.name, story: [...this.path(id), { note }] } };
+      }
+    }
     this.goals = this.goals.filter((r) => !r.state(state));
     this.cut.push(!this.limits.every((r) => r.state(state)));
     return { id };
@@ -121,9 +128,10 @@ class Search {
           if (target === id) continue;
           this.at = { state: id, action: a };
           for (const r of this.eachStep) {
-            if (!r.step(state)(machine.actions[a])(after)) {
-              return { kind: "eachStep", name: r.name, story: [...this.path(id), this.line(a, id, after)] };
-            }
+            if (r.step(state)(machine.actions[a])(after)) continue;
+            const story = [...this.path(id), this.line(a, id, after)];
+            if (r.kind === "follows") story.push({ note: `In the design the last step goes from ${r.view(state)} to ${r.view(after)}, which no action does` });
+            return { kind: r.kind, name: r.name, story };
           }
           if (wrong) return wrong;
           this.edges.add(a, target);

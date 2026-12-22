@@ -198,6 +198,7 @@ An action that isn't possible returns the state as it was.
 |---|---|
 | `always name p` | True in every state |
 | `eachStep name p` | True for every state, action and next state |
+| `follows name design f` | Does nothing that a simpler machine doesn't allow. See below |
 | `stopsOnlyWhen name p` | True wherever no action is possible, so it never gets stuck elsewhere |
 | `canReach name p` | True in some state. Shows that the check gets to what it is about |
 | `eventually name p` | Becomes true, whatever happens |
@@ -218,6 +219,10 @@ An action that isn't possible returns the state as it was.
   `eventually` fails until `fair` says what does go on by itself.
 - **What is outside has to be in the state too**, such as requests that are under way.
   [Checkout.Checks](examples/src/Checkout/Checks.purs) puts a bank around the real `update`.
+- **A design is a second, smaller machine.** `follows "a countdown" countdown jobsLeft` says
+  that a job queue is a number that goes down one by one: `jobsLeft` turns each state into
+  one of the design's, and each step has to be one the design can take, or leave its state
+  as it is. This says what may happen, not that it does, so add an `eventually` for that.
 - **It has to have an end of states.** It stops at a million and then counts as failed,
   which `--states` changes. For a machine that counts on forever, use `onlyWhile`.
 

@@ -12,6 +12,7 @@ module Proof.Machine
   , everyState
   , eventually
   , fair
+  , follows
   , leadsTo
   , module Values
   , onlyWhile
@@ -22,6 +23,7 @@ module Proof.Machine
 
 import Prelude
 
+import Data.Array (any, elem)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Effect (Effect)
@@ -60,6 +62,8 @@ newtype Rule state action = Rule
   , since :: state -> Boolean
   , step :: state -> action -> state -> Boolean
   , action :: action -> Boolean
+  -- | What to show of a state besides itself.
+  , view :: state -> String
   }
 
 -- | States that are equal count as one, so the `Ord` instance has to tell apart
@@ -80,7 +84,7 @@ everyState { start, actions, step } rules = EveryState \use -> use
           pure n
 
 rule :: forall state action. String -> String -> (state -> Boolean) -> Rule state action
-rule kind name state = Rule { kind, name, state, since: const true, step: \_ _ _ -> true, action: const false }
+rule kind name state = Rule { kind, name, state, since: const true, step: \_ _ _ -> true, action: const false, view: const "" }
 
 -- | True in every state.
 always :: forall state action. String -> (state -> Boolean) -> Rule state action
@@ -90,6 +94,18 @@ always = rule "always"
 eachStep :: forall state action. String -> (state -> action -> state -> Boolean) -> Rule state action
 eachStep name step = case rule "eachStep" name (const true) of
   Rule r -> Rule r { step = step }
+
+-- | It does nothing that a simpler machine, its design, doesn't allow. The function says
+-- | which state of the design each state stands for. Every step then has to be one that
+-- | an action of the design can take too, or leave the design's state as it is.
+-- |
+-- | What is `always` true of the design is then true here as well. That it gets anywhere
+-- | isn't part of this, so that needs an `eventually`.
+follows :: forall state action simple design. Eq simple => Show simple => String -> Machine simple design -> (state -> simple) -> Rule state action
+follows name design toDesign = case rule "follows" name (\state -> elem (toDesign state) design.start) of
+  Rule r -> Rule r { step = \before _ after -> allowed (toDesign before) (toDesign after), view = show <<< toDesign }
+  where
+  allowed before after = before == after || any (\action -> design.step before action == after) design.actions
 
 -- | True in every state in which no action is possible. Anywhere else it would be stuck.
 stopsOnlyWhen :: forall state action. String -> (state -> Boolean) -> Rule state action

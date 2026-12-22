@@ -123,6 +123,7 @@ explain Orders r = case r.kind of
 explain States r = case r.kind of
   "always" -> quoted r <> " doesn't hold" <> after
   "eachStep" -> quoted r <> " doesn't hold for the last of these steps:\n" <> story
+  "follows" -> "doesn't follow " <> quoted r <> after
   "stopsOnlyWhen" -> "no action is possible any more, but " <> quoted r <> " doesn't hold" <> after
   "canReach" -> quoted r <> " is true in none of the " <> amount States r
   "eventually" -> quoted r <> " may never become true" <> forever

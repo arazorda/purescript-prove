@@ -14,14 +14,14 @@ const some = (n, chance) => Array.from({ length: n }, () => random(100) < chance
 const range = (n) => [...Array(n).keys()];
 
 const LASTING = ["eventually", "leadsTo", "settles"];
-const RULES = ["always", "eachStep", "stopsOnlyWhen", "canReach", ...LASTING];
+const RULES = ["always", "eachStep", "follows", "stopsOnlyWhen", "canReach", ...LASTING];
 
 const randomMachine = () => {
   const size = 1 + random(6);
   const actions = 1 + random(4);
   const next = range(size).map((s) => range(actions).map(() => (random(100) < 45 ? s : random(size))));
   const kind = RULES[random(RULES.length)];
-  const likely = kind === "always" || kind === "stopsOnlyWhen" ? 80 : 35;
+  const likely = ["always", "stopsOnlyWhen", "follows"].includes(kind) ? 80 : 35;
   return {
     size,
     actions,
@@ -38,7 +38,7 @@ const randomMachine = () => {
 };
 
 const toCheck = (m) => {
-  const blank = { name: "", state: () => true, since: () => true, step: () => () => () => true, action: () => false };
+  const blank = { name: "", state: () => true, since: () => true, step: () => () => () => true, action: () => false, view: String };
   const rules = [
     { ...blank, kind: m.rule.kind, name: "rule", state: (s) => m.rule.state[s.id], since: (s) => m.rule.since[s.id], step: (a) => () => (b) => m.rule.step[a.id][b.id] },
     ...m.fair.map((f) => ({ ...blank, kind: f.strong ? "stronglyFair" : "fair", action: (a) => f.has[a] })),
@@ -94,6 +94,7 @@ const holds = (m) => {
   if (kind === "always") return reached.every((s) => state[s]);
   if (kind === "canReach") return reached.some((s) => state[s]);
   if (kind === "eachStep") return reached.every((s) => f.steps[s].every((e) => step[s][e.t]));
+  if (kind === "follows") return m.start.every((s) => state[s]) && reached.every((s) => f.steps[s].every((e) => step[s][e.t]));
   if (kind === "stopsOnlyWhen") return reached.every((s) => !f.open(s) || f.steps[s].length > 0 || state[s]);
   const allowed = (s) => f.open(s) && (kind === "settles" || !state[s]);
   const from = kind === "leadsTo" ? reached.filter((s) => since[s]) : m.start;
@@ -121,6 +122,7 @@ const follow = (m, result) => {
   if (kind === "always") return state[last] ? "ends in a good state" : length !== distance(m, f, (s) => !state[s]) && "isn't the shortest";
   if (kind === "stopsOnlyWhen") return (state[last] || f.steps[last].length > 0) && "ends in a good state";
   if (kind === "eachStep") return step[states.at(-2)][last] && "ends with a good step";
+  if (kind === "follows") return (length === 0 ? state[last] : step[states.at(-2)][last]) && "ends with a good step";
   const round = result.stops ? [last] : states.slice(mark - 1);
   if (!result.stops && (round[0] !== last || round.length < 2)) return "doesn't go round";
   if (kind === "settles" && !round.some((s) => !state[s])) return "settles";

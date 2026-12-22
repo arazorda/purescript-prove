@@ -5,7 +5,7 @@ import Prelude
 import Data.Generic.Rep (class Generic)
 import Data.Show.Generic (genericShow)
 import Partial.Unsafe (unsafeCrashWith)
-import Proof.Machine (EveryState, Rule, againAndAgain, always, canReach, eachStep, everyState, eventually, fair, leadsTo, onlyWhile, settles, small, stopsOnlyWhen, stronglyFair, values, valuesFrom)
+import Proof.Machine (EveryState, Rule, againAndAgain, always, canReach, eachStep, everyState, eventually, fair, follows, leadsTo, onlyWhile, settles, small, stopsOnlyWhen, stronglyFair, values, valuesFrom)
 
 data Light = Red | Green | Broken
 
@@ -45,6 +45,13 @@ brokenAtTheStart = machine [ always "it is green" \s -> s.light == Green ]
 
 brokenStep :: EveryState
 brokenStep = machine [ eachStep "it counts one by one" \a _ b -> b.count <= a.count + 1 ]
+
+-- | The design counts one by one.
+skipsAhead :: EveryState
+skipsAhead = machine [ follows "a counter" { start: [ 0 ], actions: [ unit ], step: \n _ -> n + 1 } _.count ]
+
+startsElsewhere :: EveryState
+startsElsewhere = machine [ follows "a counter from 1" { start: [ 1 ], actions: [ unit ], step: \n _ -> n + 1 } _.count ]
 
 stuck :: EveryState
 stuck = everyState { start: [ { light: Red, count: 0, note: "" } ], actions: [ Switch, Break ], step: update }
