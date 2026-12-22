@@ -13,7 +13,8 @@ import Test.Report (holds, report, say)
 main :: Effect Unit
 main = report do
   ends <- parTraverse shows
-    [ plain "Test.Cli"
+    [ plain "Test.Compiler"
+    , plain "Test.Cli"
     , plain "Test.Database"
     , plain "Test.Turso"
     , plain "Test.Backend"

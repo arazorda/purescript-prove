@@ -1,4 +1,4 @@
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 
 export const modulesIn = (folder) => () =>
@@ -14,3 +14,7 @@ export const falseIn = (folder) => (names) => async () => {
   }
   return found;
 };
+
+export const removeFile = (file) => () => rmSync(file, { force: true });
+
+export const fileExists = (file) => () => existsSync(file);

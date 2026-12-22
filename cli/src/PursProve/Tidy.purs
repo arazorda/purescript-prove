@@ -26,7 +26,10 @@ simplify :: Expr -> Expr
 simplify e = case spine e of
   -- What a line of `do` without an arrow means.
   { head: Global pos (QName "Control.Bind" "discard"), args: [ Global _ (QName "Control.Bind" "discardUnit") ] } -> Global pos (QName "Control.Bind" "bind")
-  -- Calling an uncurried function is calling it.
+  -- Calling an uncurried function is calling it; `Fn0 a` is `Unit -> a`.
+  { head: Global _ (QName "Data.Function.Uncurried" "runFn0"), args } -> case uncons args of
+    Just { head, tail } -> apply' (App head (global "Data.Unit" "unit")) tail
+    Nothing -> e
   { head: Global _ (QName home _), args } | home == "Data.Function.Uncurried" || home == "Effect.Uncurried" -> case uncons args of
     Just { head, tail } -> apply' head tail
     Nothing -> e

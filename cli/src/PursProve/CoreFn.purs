@@ -5,17 +5,24 @@ import Prelude
 
 import Data.Argonaut.Core (Json)
 import Data.Argonaut.Decode (class DecodeJson, JsonDecodeError(..), decodeJson, (.:), (.:?))
-import Data.Array (any, concatMap, elem, filter, foldl, foldr, nub, uncons, (:))
+import Data.Array (any, concatMap, filter, foldl, foldr, nub, null, snoc, uncons, (:))
 import Data.Const (Const(..))
 import Data.Either (Either(..), hush)
+import Data.Foldable (foldM, foldMap)
 import Data.Identity (Identity(..))
-import Data.Maybe (Maybe(..), maybe)
+import Data.Map (Map)
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Newtype (un)
 import Data.Number.Format (fixed, toStringWith)
-import Data.String (Pattern(..), contains, joinWith)
+import Data.Set (Set)
+import Data.Set as Set
+import Data.String (joinWith)
 import Data.String.CodeUnits (toChar)
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..), snd)
+import Control.Monad.State (State, evalState)
+import Control.Monad.State.Class (get, put)
 import Foreign.Object (Object)
 
 -- | A module name and a name defined in it.
@@ -174,8 +181,7 @@ instance DecodeJson Expr where
       Global _ (QName "Data.Boolean" "otherwise") -> true
       _ -> false
 
--- Expressions. The compiler gives every local its own name, so nothing here looks out
--- for two that are the same.
+-- Expressions.
 
 -- | What `Global` needs when there is no such place.
 noPos :: Pos
@@ -229,9 +235,115 @@ rewrite :: (Expr -> Expr) -> Expr -> Expr
 rewrite f e = f (un Identity (traverseParts (Identity <<< rewrite f) e))
 
 substitute :: String -> Expr -> Expr -> Expr
-substitute name e = rewrite case _ of
-  Local x | x == name -> e
-  other -> other
+substitute name e = substituteMany (Map.singleton name e)
+
+-- | Capture-avoiding simultaneous substitution of free locals.
+substituteMany :: Map String Expr -> Expr -> Expr
+substituteMany initial
+  | Map.isEmpty initial = identity
+  | otherwise = go initial (freeIn initial)
+      where
+      freeIn :: Map String Expr -> Set String
+      freeIn = foldMap (Set.fromFoldable <<< freeLocals)
+
+      freshName :: Set String -> String -> String
+      freshName used x = if Set.member x used then freshName used (x <> "'") else x
+
+      renameBinder :: Map String String -> Binder -> Binder
+      renameBinder renamed = case _ of
+        VarBinder x -> VarBinder (fromMaybe x (Map.lookup x renamed))
+        NamedBinder x b -> NamedBinder (fromMaybe x (Map.lookup x renamed)) (renameBinder renamed b)
+        CtorBinder ctor type_ bs -> CtorBinder ctor type_ (map (renameBinder renamed) bs)
+        LitBinder (ArrayLit bs) -> LitBinder (ArrayLit (map (renameBinder renamed) bs))
+        LitBinder (RecordLit fields) -> LitBinder (RecordLit (map (map (renameBinder renamed)) fields))
+        b -> b
+
+      enterScope :: Map String Expr -> Set String -> Array String -> Array Expr -> { renamed :: Map String String, inner :: Map String Expr, innerFree :: Set String }
+      enterScope env envFree vs scopes =
+        let
+          shadowed = any (\v -> Map.member v env) vs
+          env' = if shadowed then foldl (flip Map.delete) env vs else env
+        in
+          if Map.isEmpty env' then { renamed: Map.empty, inner: Map.empty, innerFree: Set.empty }
+          else
+            let
+              envFree' = if shadowed then freeIn env' else envFree
+            in
+              if not (any (\v -> Set.member v envFree') vs) then { renamed: Map.empty, inner: env', innerFree: envFree' }
+              else
+                let
+                  freeScopes = Set.fromFoldable (concatMap freeLocals scopes)
+                  active = Map.filterKeys (flip Set.member freeScopes) env'
+                in
+                  if Map.isEmpty active then { renamed: Map.empty, inner: Map.empty, innerFree: Set.empty }
+                  else
+                    let
+                      captureRisk = freeIn active
+                      colliding = nub (filter (\v -> Set.member v captureRisk) vs)
+                    in
+                      if null colliding then { renamed: Map.empty, inner: active, innerFree: captureRisk }
+                      else
+                        let
+                          avoid0 = foldl Set.union (Set.union captureRisk (Set.fromFoldable vs)) (map allLocals scopes)
+                          step { avoid, renamed, inner, innerFree } v =
+                            let
+                              v' = freshName avoid v
+                            in
+                              { avoid: Set.insert v' avoid
+                              , renamed: Map.insert v v' renamed
+                              , inner: Map.insert v (Local v') inner
+                              , innerFree: Set.insert v' innerFree
+                              }
+                          built = foldl step { avoid: avoid0, renamed: Map.empty, inner: active, innerFree: captureRisk } colliding
+                        in
+                          { renamed: built.renamed, inner: built.inner, innerFree: built.innerFree }
+
+      go :: Map String Expr -> Set String -> Expr -> Expr
+      go env envFree
+        | Map.isEmpty env = identity
+        | otherwise = case _ of
+            Local x -> fromMaybe (Local x) (Map.lookup x env)
+            Lit (ArrayLit xs) -> Lit (ArrayLit (map (go env envFree) xs))
+            Lit (RecordLit fields) -> Lit (RecordLit (map (map (go env envFree)) fields))
+            App f a -> App (go env envFree f) (go env envFree a)
+            Abs x b ->
+              let
+                { renamed, inner, innerFree } = enterScope env envFree [ x ] [ b ]
+                x' = fromMaybe x (Map.lookup x renamed)
+              in
+                Abs x' (go inner innerFree b)
+            Let group b ->
+              let
+                names = map _.name group.binds
+              in
+                if group.recursive then
+                  let
+                    scopes = b : map _.expr group.binds
+                    { renamed, inner, innerFree } = enterScope env envFree names scopes
+                    binds' = map (\i -> i { name = fromMaybe i.name (Map.lookup i.name renamed), expr = go inner innerFree i.expr }) group.binds
+                  in
+                    Let group { binds = binds' } (go inner innerFree b)
+                else
+                  let
+                    { renamed, inner, innerFree } = enterScope env envFree names [ b ]
+                    binds' = map (\i -> i { name = fromMaybe i.name (Map.lookup i.name renamed), expr = go env envFree i.expr }) group.binds
+                  in
+                    Let group { binds = binds' } (go inner innerFree b)
+            Case ss alts ->
+              Case (map (go env envFree) ss) (map alt alts)
+              where
+              alt a =
+                let
+                  pvars = concatMap patternVars a.binders
+                  scopes = concatMap (\{ guard, expr } -> maybe [ expr ] (\g -> [ g, expr ]) guard) a.bodies
+                  { renamed, inner, innerFree } = enterScope env envFree pvars scopes
+                  binders' = if Map.isEmpty renamed then a.binders else map (renameBinder renamed) a.binders
+                  bodies' = map (\{ guard, expr } -> { guard: go inner innerFree <$> guard, expr: go inner innerFree expr }) a.bodies
+                in
+                  { binders: binders', bodies: bodies' }
+            Accessor l e -> Accessor l (go env envFree e)
+            Update e fields -> Update (go env envFree e) (map (map (go env envFree)) fields)
+            other -> other
 
 -- | The binders in a binder, and the binder.
 binders :: Binder -> Array Binder
@@ -262,42 +374,141 @@ globals = nub <<< concatMap go <<< everything
     CtorBinder name _ _ -> [ name ]
     _ -> []
 
+-- | Every local name that appears anywhere in an expression, free or bound.
+allLocals :: Expr -> Set String
+allLocals = go Set.empty
+  where
+  go acc = case _ of
+    Local x -> Set.insert x acc
+    Lit (ArrayLit xs) -> foldl go acc xs
+    Lit (RecordLit fields) -> foldl (\a (Tuple _ e) -> go a e) acc fields
+    App f a -> go (go acc f) a
+    Abs x b -> go (Set.insert x acc) b
+    Let group b -> go (foldl (\a i -> go (Set.insert i.name a) i.expr) acc group.binds) b
+    Case ss alts -> foldl alt (foldl go acc ss) alts
+    Accessor _ e -> go acc e
+    Update e fields -> foldl (\a (Tuple _ v) -> go a v) (go acc e) fields
+    _ -> acc
+  alt acc { binders: bs, bodies } =
+    foldl body (foldl (flip Set.insert) acc (concatMap patternVars bs)) bodies
+  body acc { guard, expr } = go (maybe acc (go acc) guard) expr
+
 -- | The locals an expression takes from around it.
 freeLocals :: Expr -> Array String
-freeLocals e = filter (\x -> not (elem x (concatMap bound inside))) (nub (concatMap local inside))
+freeLocals = nub <<< go Set.empty
   where
-  inside = everything e
-  local = case _ of
-    Local x -> [ x ]
+  go bound = case _ of
+    Local x -> if Set.member x bound then [] else [ x ]
+    Lit (ArrayLit xs) -> concatMap (go bound) xs
+    Lit (RecordLit fields) -> concatMap (go bound <<< snd) fields
+    App f a -> go bound f <> go bound a
+    Abs x b -> go (Set.insert x bound) b
+    Let group b ->
+      let
+        bound' = foldl (flip Set.insert) bound (map _.name group.binds)
+        rhsBound = if group.recursive then bound' else bound
+      in
+        concatMap (go rhsBound <<< _.expr) group.binds <> go bound' b
+    Case ss alts -> concatMap (go bound) ss <> concatMap (alt bound) alts
+    Accessor _ e -> go bound e
+    Update e fields -> go bound e <> concatMap (go bound <<< snd) fields
     _ -> []
-  bound = case _ of
-    Abs x _ -> [ x ]
-    Let group _ -> map _.name group.binds
-    Case _ alts -> concatMap patternVars (concatMap _.binders alts)
-    _ -> []
+  alt bound { binders: bs, bodies } =
+    let
+      bound' = foldl (flip Set.insert) bound (concatMap patternVars bs)
+    in
+      concatMap (\{ guard, expr } -> maybe [] (go bound') guard <> go bound' expr) bodies
 
--- | Passes arguments to a function, by putting them in its body. The names inside the
--- | function get more quotes than any in the arguments, to keep them apart.
-beta :: Expr -> Array Expr -> Expr
-beta function args = go (rename function) args
+-- | Gives every local binder in an expression its own name, keeping the first occurrence
+-- | of each name unchanged unless it would shadow a free local.
+freshenLocals :: Expr -> Expr
+freshenLocals root = evalState (go Map.empty root) { seen: Set.fromFoldable (freeLocals root), reserved: allLocals root }
   where
-  go f given = case f, uncons given of
-    Abs x body, Just { head, tail } -> go (substitute x head body) tail
-    _, _ -> apply' f given
-  free = freeLocals function
-  taken = free <> concatMap freeLocals args
-  new x = if elem x free then x else x <> quotes "'"
-  quotes q = if any (contains (Pattern q)) taken then quotes (q <> "'") else q
-  rename = rewrite case _ of
-    Local x -> Local (new x)
-    Abs x b -> Abs (new x) b
-    Let group b -> Let group { binds = map (\i -> i { name = new i.name }) group.binds } b
-    Case ss alts -> Case ss (map (\alt -> alt { binders = map binder alt.binders }) alts)
-    e -> e
-  binder = case _ of
-    VarBinder x -> VarBinder (new x)
-    NamedBinder x b -> NamedBinder (new x) (binder b)
-    CtorBinder ctor type_ bs -> CtorBinder ctor type_ (map binder bs)
-    LitBinder (ArrayLit bs) -> LitBinder (ArrayLit (map binder bs))
-    LitBinder (RecordLit fields) -> LitBinder (RecordLit (map (map binder) fields))
-    b -> b
+  alloc :: String -> State { seen :: Set String, reserved :: Set String } String
+  alloc x = do
+    s <- get
+    if not (Set.member x s.seen) then do
+      put s { seen = Set.insert x s.seen, reserved = Set.insert x s.reserved }
+      pure x
+    else do
+      let x' = pick s.reserved x 1
+      put s { seen = Set.insert x' s.seen, reserved = Set.insert x' s.reserved }
+      pure x'
+
+  pick :: Set String -> String -> Int -> String
+  pick reserved base n =
+    let
+      candidate = base <> "'" <> show n
+    in
+      if Set.member candidate reserved then pick reserved base (n + 1) else candidate
+
+  freshenBinder :: Map String String -> Binder -> State { seen :: Set String, reserved :: Set String } (Tuple (Map String String) Binder)
+  freshenBinder subst = case _ of
+    VarBinder x -> do
+      x' <- alloc x
+      pure (Tuple (Map.insert x x' subst) (VarBinder x'))
+    NamedBinder x b -> do
+      x' <- alloc x
+      Tuple subst' b' <- freshenBinder (Map.insert x x' subst) b
+      pure (Tuple subst' (NamedBinder x' b'))
+    CtorBinder ctor type_ bs -> do
+      Tuple subst' bs' <- freshenBinders subst bs
+      pure (Tuple subst' (CtorBinder ctor type_ bs'))
+    LitBinder (ArrayLit bs) -> do
+      Tuple subst' bs' <- freshenBinders subst bs
+      pure (Tuple subst' (LitBinder (ArrayLit bs')))
+    LitBinder (RecordLit fields) -> do
+      Tuple subst' fields' <- foldM
+        (\(Tuple s acc) (Tuple l b) -> freshenBinder s b <#> \(Tuple s' b') -> Tuple s' (snoc acc (Tuple l b')))
+        (Tuple subst [])
+        fields
+      pure (Tuple subst' (LitBinder (RecordLit fields')))
+    b -> pure (Tuple subst b)
+
+  freshenBinders subst bs = foldM
+    (\(Tuple s acc) b -> freshenBinder s b <#> \(Tuple s' b') -> Tuple s' (snoc acc b'))
+    (Tuple subst [])
+    bs
+
+  go :: Map String String -> Expr -> State { seen :: Set String, reserved :: Set String } Expr
+  go subst = case _ of
+    Local x -> pure (Local (fromMaybe x (Map.lookup x subst)))
+    Lit (ArrayLit xs) -> Lit <<< ArrayLit <$> traverse (go subst) xs
+    Lit (RecordLit fields) -> Lit <<< RecordLit <$> traverse (traverse (go subst)) fields
+    App f a -> App <$> go subst f <*> go subst a
+    Abs x b -> do
+      x' <- alloc x
+      Abs x' <$> go (Map.insert x x' subst) b
+    Let group b ->
+      if group.recursive then do
+        Tuple subst' renamedBinds <- foldM
+          (\(Tuple s acc) i -> alloc i.name <#> \n' -> Tuple (Map.insert i.name n' s) (snoc acc i { name = n' }))
+          (Tuple subst [])
+          group.binds
+        binds' <- traverse (\i -> i { expr = _ } <$> go subst' i.expr) renamedBinds
+        Let group { binds = binds' } <$> go subst' b
+      else do
+        exprs' <- traverse (\i -> i { expr = _ } <$> go subst i.expr) group.binds
+        Tuple subst' binds' <- foldM
+          (\(Tuple s acc) i -> alloc i.name <#> \n' -> Tuple (Map.insert i.name n' s) (snoc acc i { name = n' }))
+          (Tuple subst [])
+          exprs'
+        Let group { binds = binds' } <$> go subst' b
+    Case ss alts -> do
+      ss' <- traverse (go subst) ss
+      alts' <- traverse alt alts
+      pure (Case ss' alts')
+      where
+      alt a = do
+        Tuple subst' binders' <- freshenBinders subst a.binders
+        bodies' <- traverse (\{ guard, expr } -> { guard: _, expr: _ } <$> traverse (go subst') guard <*> go subst' expr) a.bodies
+        pure { binders: binders', bodies: bodies' }
+    Accessor l e -> Accessor l <$> go subst e
+    Update e fields -> Update <$> go subst e <*> traverse (traverse (go subst)) fields
+    other -> pure other
+
+-- | Passes arguments to a function, by putting them in its body without capturing variables.
+beta :: Expr -> Array Expr -> Expr
+beta f given = case f, uncons given of
+  Abs x body, Just { head, tail } -> beta (substitute x head body) tail
+  _, _ -> apply' f given

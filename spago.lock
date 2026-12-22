@@ -138,6 +138,7 @@
             "either",
             "exceptions",
             "foldable-traversable",
+            "functions",
             "integers",
             "lists",
             "maybe",

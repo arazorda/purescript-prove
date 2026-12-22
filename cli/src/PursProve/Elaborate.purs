@@ -29,15 +29,26 @@ type Definition = { name :: QName, pos :: Pos, type_ :: Ty, expr :: Expr }
 -- | A version of a function over open records, for certain fields.
 type Copy = { of_ :: QName, name :: QName, type_ :: Ty }
 
--- | The rest of an open record is one more field that nothing is known about. No
--- | label can clash with it, because a label holds no bar unless it is quoted.
+-- | The rest of an open record is one more field that nothing is known about, using a
+-- | synthetic label that doesn't collide with any label already in the type.
 closeRows :: Ty -> Ty
-closeRows t = foralls vars (substType (Map.fromFoldable (map (\v -> Tuple v (TRowCons (restOf v) (TVar v) TRowEmpty)) (rowVars body))) body)
+closeRows t = foralls vars (substType (Map.fromFoldable (map (\v -> Tuple v (TRowCons (restOf used v) (TVar v) TRowEmpty)) (rowVars body))) body)
   where
   { vars, body } = splitForalls t
+  used = rowLabels body
 
-restOf :: String -> String
-restOf v = "|" <> v
+rowLabels :: Ty -> Array String
+rowLabels = case _ of
+  TApp f a -> rowLabels f <> rowLabels a
+  TForAll _ t -> rowLabels t
+  TConstrained c t -> concatMap rowLabels c.args <> rowLabels t
+  TRowCons l t r -> Array.cons l (rowLabels t <> rowLabels r)
+  _ -> []
+
+restOf :: Array String -> String -> String
+restOf used v = go ("|" <> v)
+  where
+  go candidate = if Array.elem candidate used then go ("|" <> candidate) else candidate
 
 -- | The definition, the local functions that move out of it, and the copies they use.
 -- | Expects a type without open records.
@@ -80,7 +91,8 @@ copyFor :: Env -> RowUse -> Either String Copy
 copyFor env { function: function@(QName home short), at } = do
   type_ <- maybe (Left ("the type of " <> short <> " isn't known")) Right (typeOf function env)
   rows <- traverse (traverse (map Array.sort <<< labels)) at
-  if all (\(Tuple v ls) -> ls == [ restOf v ]) rows then Right { of_: function, name: function, type_: closeRows type_ }
+  let used = rowLabels type_
+  if all (\(Tuple v ls) -> ls == [ restOf used v ]) rows then Right { of_: function, name: function, type_: closeRows type_ }
   else do
     let
       { vars, body } = splitForalls type_

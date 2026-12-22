@@ -18,7 +18,7 @@ import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
 import Data.String (Pattern(..), stripPrefix)
 import Data.Traversable (for, for_, traverse)
 import Data.Tuple (Tuple(..), snd)
-import PursProve.CoreFn (Binder(..), Expr(..), Group, Literal(..), QName(..), showQName)
+import PursProve.CoreFn (Binder(..), Expr(..), Group, Literal(..), QName(..), freshenLocals, showQName)
 import PursProve.Docs (Ty(..))
 import PursProve.Env (Env, classFields, fn, foralls, globalType, prim, record, rowVars, splitArrows, splitForalls, substType, typeSpine, typeVars, unitType)
 
@@ -43,7 +43,7 @@ infer :: Env -> Ty -> Expr -> Either String Inferred
 infer env type_ expr = result <#> \e ->
   { expr: e, locals: map finish final.locals, rows: map (\r -> r { at = map (map finish) r.at }) final.rows }
   where
-  Tuple result final = runState (runExceptT (check env Map.empty expr (splitForalls type_).body))
+  Tuple result final = runState (runExceptT (check env Map.empty (freshenLocals expr) (splitForalls type_).body))
     { next: 0, solved: Map.empty, locals: Map.empty, rows: Map.empty }
   finish = settle <<< applySolved final.solved
 
@@ -114,6 +114,7 @@ unify a b = do
     TForAll _ _, TForAll _ _ -> do
       let x = splitForalls a'
       let y = splitForalls b'
+      when (Array.length x.vars /= Array.length y.vars) (throwError (showTy a' <> " doesn't match " <> showTy b'))
       names <- for x.vars \_ -> TVar <$> numbered "'"
       unify (substType (Map.fromFoldable (zip x.vars names)) x.body) (substType (Map.fromFoldable (zip y.vars names)) y.body)
     _, _ -> throwError (showTy a' <> " doesn't match " <> showTy b')
@@ -140,9 +141,21 @@ unifyRows a b = do
   for_ x.fields \(Tuple l t) -> for_ (field l y.fields) (unify t)
   let onlyX = filter (\(Tuple l _) -> isNothing (field l y.fields)) x.fields
   let onlyY = filter (\(Tuple l _) -> isNothing (field l x.fields)) y.fields
-  rest <- freshRow
-  unify x.rest (build onlyY rest)
-  unify y.rest (build onlyX rest)
+  xRest <- resolve x.rest
+  yRest <- resolve y.rest
+  case xRest, yRest of
+    TRowCons _ _ _, _ -> unify (build onlyX xRest) (build onlyY yRest)
+    _, TRowCons _ _ _ -> unify (build onlyX xRest) (build onlyY yRest)
+    _, _
+      | xRest == yRest ->
+          when (not (null onlyX) || not (null onlyY)) (throwError (showTy a <> " doesn't match " <> showTy b))
+      | null onlyX && null onlyY -> unify xRest yRest
+      | null onlyX -> unify xRest (build onlyY yRest)
+      | null onlyY -> unify yRest (build onlyX xRest)
+      | otherwise -> do
+          rest <- freshRow
+          unify xRest (build onlyY rest)
+          unify yRest (build onlyX rest)
 
 field :: String -> Array (Tuple String Ty) -> Maybe Ty
 field l = map snd <<< find (\(Tuple l' _) -> l == l')

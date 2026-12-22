@@ -41,6 +41,9 @@ main = report $ parSequence_
   , test "random runs are only taken when asked for" do
       { named, text } <- check "test-samples" [ "-p", "prove-bogus", "--states", "2000", "--orders", "2000", "--samples", "50", "Bogus.Large" ]
       equal text [ "Bogus.Large.counters", "Bogus.Large.crowd" ] (named "SAMPLED")
+      -- Targeted loading only opens the requested module, not unrelated proof modules.
+      openedUnrelated <- liftEffect (fileExists ".purs-prove/test-samples/.prove/open/Bogus.Ints.purs")
+      equal "should not open unrelated modules" false openedUnrelated
   , test "Check.judge anchors axiom checks and only suppresses cascade errors after an earlier error" do
       let
         loc name = { path: "M.purs", pos: { line: 1, column: 1 }, name: QName "M" name }
@@ -73,6 +76,26 @@ main = report $ parSequence_
       case runJudge [ err 2 "missing cases", err 3 "Unknown constant `«PS-».M.bad`" ] of
         Right r -> equal "cascade suppressed after earlier error" [ "missing cases", "depends on something that wasn't proved" ] (map _.message r.failures)
         Left e -> holds ("unexpected error: " <> e) false
+  , test "CLI validates flags, reports missing modules, supports --version, and rebuilds missing olean" do
+      ver <- run "node" [ "cli/dist/cli.js", "--version" ]
+      equal ("--version failed: " <> ver.stderr) 0 ver.status
+      holds ("--version output empty: " <> ver.stdout) (contains (Pattern ".") ver.stdout)
+
+      neg <- run "node" [ "cli/dist/cli.js", "--orders", "-1" ]
+      equal "negative --orders exits 2" 2 neg.status
+      holds "negative --orders shows usage" (contains (Pattern "Usage:") neg.stderr)
+
+      missing <- check "test-missing" [ "-p", "prove-examples", "NoSuch.Module" ]
+      equal "missing module exits 2" 2 missing.status
+      holds ("missing module named in error:\n" <> missing.text) (contains (Pattern "NoSuch.Module") missing.text)
+
+      first <- check "test-olean" [ "-p", "prove-examples", "Loops.Proofs" ]
+      equal first.text 0 first.status
+      liftEffect (removeFile ".purs-prove/test-olean/.prove/ps_models.olean")
+      second <- check "test-olean" [ "-p", "prove-examples", "Loops.Proofs" ]
+      equal second.text 0 second.status
+      oleanExists <- liftEffect (fileExists ".purs-prove/test-olean/.prove/ps_models.olean")
+      equal "ps_models.olean was regenerated" true oleanExists
   , test "checks say the same after purs-backend-es" do
       parSequence_ $ [ { package: "examples", folder: "examples/src", limits: [] }, { package: "bogus", folder: "test/bogus/src", limits: [ "--states", "2000", "--orders", "2000" ] } ] <#> \{ package, folder, limits } -> do
         modules <- map _.name <<< filter _.checks <$> liftEffect (modulesIn folder)
@@ -100,3 +123,7 @@ foreign import modulesIn :: String -> Effect (Array { name :: String, checks :: 
 
 -- | What is `false` in the compiled modules in a folder.
 foreign import falseIn :: String -> Array String -> Effect (Promise (Array String))
+
+foreign import removeFile :: String -> Effect Unit
+
+foreign import fileExists :: String -> Effect Boolean
