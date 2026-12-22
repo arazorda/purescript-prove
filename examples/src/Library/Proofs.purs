@@ -2,12 +2,13 @@ module Library.Proofs where
 
 import Prelude
 
+import Control.Monad.State (execState)
 import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.List (List(..), (:))
 import Data.List as List
 import Data.Maybe (Maybe(..))
-import Library (lengthOf, total)
+import Library (addTwo, lengthOf, total)
 import Proof (Theorem, by, holds, qed, theorem, (===))
 
 countFrom :: forall a. Int -> List a -> Theorem
@@ -31,3 +32,6 @@ lists = List.sort (3 : 1 : 2 : Nil) == (1 : 2 : 3 : Nil)
 
 listsHold :: Theorem
 listsHold = theorem (holds lists) qed
+
+addsTwo :: Int -> Theorem
+addsTwo n = theorem (execState addTwo n === n + 2) qed

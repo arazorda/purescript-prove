@@ -97,8 +97,7 @@ evensIsIdentity n = theorem (evens n === n) case n == 0 of
   See [Loops.Proofs](examples/src/Loops/Proofs.purs).
 - **A law can be too weak.** An `append` that drops elements is still associative.
 
-See [examples](examples/src) for more, and [bogus](bogus/src/Bogus) for what gets
-rejected.
+See [examples](examples/src), and [bogus](bogus/src/Bogus) for what gets rejected.
 
 ## Concurrent programs
 
@@ -129,8 +128,8 @@ FAILED  Accounts.Checks.depositsAddUp
 
 src/Accounts/Checks.purs:11:1  Accounts.Checks.depositsAddUp
     false in this order:
-      1. reading: done (1st started)
-      2. reading: done (2nd started)
+      1. reading: done (number 1)
+      2. reading: done (number 2)
       3. writing 1: done
       4. writing 10: done
 ```
@@ -149,14 +148,12 @@ A check also fails if it gets stuck (a deadlock), if nothing catches an error, o
 goes on forever. Timers never fire early but may fire late, so a short `delay` that starts
 later can still lose to a long one.
 
-A check is not a proof. It covers every order, but only for the inputs and the number of
-fibers it has, so keep both small and use `choose`. Nine steps in three fibers have 1,680
-orders, and twelve in four have 369,600. It stops at 100,000 and then counts as failed, which
-`--orders` changes. See also [when there is too much to try](#when-there-is-too-much-to-try).
+It covers every order, but only for the inputs and the number of fibers it has, so keep both
+small and use `choose`. Nine steps in three fibers have 1,680 orders, and twelve in four have
+369,600. It stops at 100,000 and then counts as failed, which `--orders` changes.
 
 See [Accounts.Checks](examples/src/Accounts/Checks.purs) and
-[Suggestions.Checks](examples/src/Suggestions/Checks.purs), and
-[Bogus.Races](bogus/src/Bogus/Races.purs) for what goes wrong.
+[Suggestions.Checks](examples/src/Suggestions/Checks.purs).
 
 ## State machines
 
@@ -224,58 +221,33 @@ An action that isn't possible returns the state as it was.
   one of the design's, and each step has to be one the design can take, or leave its state
   as it is. This says what may happen, not that it does, so add an `eventually` for that.
 - **It has to have an end of states.** It stops at a million and then counts as failed,
-  which `--states` changes. For a machine that counts on forever, use `onlyWhile`. See also
-  [when there is too much to try](#when-there-is-too-much-to-try).
+  which `--states` changes. For a machine that counts on forever, use `onlyWhile`.
 
-A check isn't a proof here either: it covers every state, but only for the actions and
-starts it was given. For all of them, prove that each step keeps a rule true. See also
-[Jobs.Checks](examples/src/Jobs/Checks.purs), and
-[Bogus.Machines](bogus/src/Bogus/Machines.purs) for what goes wrong.
+See also [Jobs.Checks](examples/src/Jobs/Checks.purs).
 
 ## When there is too much to try
 
-With `--samples 1000`, a check that has too many orders or states to try them all goes on
-with 1,000 random runs. If nothing goes wrong, it doesn't fail:
-
-```
-SAMPLED Bogus.Large.manyButFine (100000 orders and 1000 random runs)
-```
-
-This finds bugs that take many steps to get to, and leaves out the steps that don't matter
-before it shows them. But it says nothing about what it hasn't tried, so make checks small
-enough for `CHECKED` where you can. The runs are the same each time, unless you change
-`--seed`. For a machine, each goes on for up to 100 steps.
+With `--samples 1000`, a check that has too many orders or states goes on with 1,000 random
+runs, the same ones each time unless you change `--seed`. If nothing goes wrong, it is
+`SAMPLED` and doesn't fail. This finds bugs that take many steps to get to, but says nothing
+about what it hasn't tried.
 
 ## What works
 
-- Data types, newtypes, records (open ones too), and types defined in terms of each other
-- Pattern matching with guards, type classes and their instances
-- Recursion, also between functions, in local functions, and on an `Int`
-- Private functions and types, without exporting them
-- `Int`, `Number`, `Boolean`, `String`, `Char` and `Array`
-- Library code, checked from its own source: `Maybe`, `Either`, `Tuple`, `Data.List`,
-  `Data.Map`, `State`, `Reader`, `Writer`, `Except`
-- `==`, `compare` and `show` on records
-- Most of `Data.Array`, `Data.String`, `Data.Int` and `Data.Number`, including `sort`
-- `Effect` and `Aff` programs with exceptions, and functions written in JavaScript
+- Data types, records, type classes, pattern matching, and recursion, also in local functions
+- `Int`, `Number`, `Boolean`, `String`, `Char` and `Array` as they are in JavaScript.
+  `n + 1 > n` is rejected because `Int` wraps, and `x == x` for a `Number` because of `NaN`
+- Library code, checked from its own source, such as `Data.Map`, `State` and `Except`
+- Most of `Data.Array`, `Data.List`, `Data.String`, `Data.Int` and `Data.Number`
+- `Effect` and `Aff` programs with exceptions
 
-`Int` and `Number` behave as they do in JavaScript. `n + 1 > n` is rejected because `Int`
-wraps at 32 bits, and `x == x` is rejected for a `Number` because of `NaN`.
-
-Nothing is known about a function written in JavaScript, except that it returns the same
-result for the same arguments. The checker lists the ones it took that on trust for:
-
-```
-Taken to be pure functions, because they are foreign: Effect.Console.log, Programs.checksum
-```
+Nothing is known about other functions written in JavaScript, except that they return the same
+result for the same arguments. The checker lists the ones it took that on trust for. They
+include `toUpper`, `Int.fromString`, `Int.pow`, regular expressions, and `show` on a `Number`.
 
 A function whose recursive call is the last thing it does is accepted even if nobody knows
 that it ends. Proofs about it then mean "if this finishes, the result is right", and the
-checker lists it:
-
-```
-May run forever for some arguments, and the proofs only cover the others: Sorting.collatz
-```
+checker lists it too.
 
 About an `Effect` or an `Aff`, you can prove which effects run, in what order, and what
 happens to exceptions, but not what the effects do. `retry 3 (pure a) === pure a` can be
@@ -286,21 +258,16 @@ Forks, `parallel` and cancelling are for checks.
 
 A theorem that reaches one of these fails and says why:
 
-- Recursion that can't be seen to end, unless the recursive call is the last thing the
-  function does (see above)
+- Recursion that can't be seen to end, unless the recursive call comes last
 - Types that contain functions from themselves, such as `newtype F = F (F -> Int)`
 - `unsafeCoerce`, and other foreign functions that promise a value of any type
 - `ST`, and functions with a `Partial` constraint, except in the library functions above
 
-These work, but little can be proved about them, because only their type is known:
-`toUpper`, `toLower`, `localeCompare`, regular expressions, and `show` on a `Number`.
-
 ## What you trust
 
-- The translation, in [cli/src/PursProve](cli/src/PursProve), and its models of
-  library functions written in JavaScript, in [Lean.purs](cli/src/PursProve/Lean.purs) and
-  [Models.purs](cli/src/PursProve/Models.purs). The tests compare them with the
-  JavaScript, mostly on random inputs
+- The translation, in [cli/src/PursProve](cli/src/PursProve), and what
+  [Models.lean](lean/Models.lean) says about library functions, which the tests compare with
+  the JavaScript on random inputs
 - For checks, that [explore](explore) tries every order and every state. The tests compare
   it with simulated event loops, and with a simpler search on random machines
 - That foreign functions have the type they claim, and are pure unless they are effects.
@@ -311,7 +278,6 @@ These work, but little can be proved about them, because only their type is know
 ## Development
 
 ```sh
-npm test        # examples pass, bogus ones fail, and the models agree with JavaScript
-npm run prove   # run the examples
+npm test
 npm run format
 ```

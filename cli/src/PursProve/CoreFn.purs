@@ -80,7 +80,6 @@ type Module =
   { name :: String
   , path :: String
   , imports :: Array String
-  , foreigns :: Array String
   , groups :: Array Group
   }
 
@@ -90,10 +89,9 @@ decodeModule :: Json -> Either JsonDecodeError Module
 decodeModule json = do
   o <- decodeJson json
   imports :: Array { moduleName :: Array String } <- o .: "imports"
-  { name: _, path: _, imports: map (joinWith "." <<< _.moduleName) imports, foreigns: _, groups: _ }
+  { name: _, path: _, imports: map (joinWith "." <<< _.moduleName) imports, groups: _ }
     <$> (joinWith "." <$> o .: "moduleName")
     <*> o .: "modulePath"
-    <*> o .: "foreign"
     <*> (traverse decodeGroup =<< o .: "decls")
 
 decodePos :: Object Json -> Either JsonDecodeError Pos
