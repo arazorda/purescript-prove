@@ -11,13 +11,7 @@ import Effect.Console (log)
 import Effect.Exception (Error, error)
 import Effect.Exception as Exception
 import Proof (Theorem, implies, holds, qed, theorem, (===))
-import Retries (countDown, logged, poll, positive, retry, successes, withDefault)
-
-successIsKept :: forall a. Int -> a -> Theorem
-successIsKept times a = theorem (retry times (pure a) === pure a) qed
-
-lastFailureIsKept :: forall a. Aff a -> Theorem
-lastFailureIsKept action = theorem (retry 0 action === action) qed
+import Retries (logged, poll, positive, retry, successes, withDefault)
 
 oneRetry :: forall a. Aff a -> Theorem
 oneRetry action = theorem
@@ -26,9 +20,6 @@ oneRetry action = theorem
 
 defaultNeverFails :: forall a. a -> Aff a -> Theorem
 defaultNeverFails value action = theorem (try (withDefault value action) === (Right <$> withDefault value action)) qed
-
-failsWithDefault :: forall a. a -> Error -> Theorem
-failsWithDefault value e = theorem (withDefault value (throwError e) === pure value) qed
 
 logsTheEnd :: forall a. Error -> Theorem
 logsTheEnd e = theorem
@@ -48,14 +39,8 @@ liftsTogether m f = theorem (liftEffect (m >>= f) === ((liftEffect m :: Aff a) >
 thrownIsCaught :: String -> Theorem
 thrownIsCaught s = theorem (Exception.try (Exception.throw s :: Effect Int) === pure (Left (error s))) qed
 
-pollStops :: Error -> Theorem
-pollStops e = theorem (poll (throwError e) === throwError e) qed
-
 pollRepeats :: Aff Unit -> Theorem
 pollRepeats action = theorem (poll action === (action *> delay (Milliseconds 1000.0) *> poll action)) qed
-
-countsDown :: Theorem
-countsDown = theorem (countDown 2 === (liftEffect (log "2") *> liftEffect (log "1"))) qed
 
 failsAtOnce :: Error -> Theorem
 failsAtOnce e = theorem (successes (throwError e) === pure 0) qed

@@ -1,142 +1,167 @@
--- | The edges of what JavaScript does. The tests also run these as JavaScript, so
--- | the checker's idea of a foreign function can't be wrong about them.
+-- | One call for each function that the checker has a model of. The tests also run these
+-- | as JavaScript, so a wrong model, or the wrong one, can't go unnoticed.
 module Edges.Proofs where
 
 import Prelude
 
 import Data.Array as Array
-import Data.Foldable (all, any, foldMap, foldl, foldr, sum)
+import Data.Array.NonEmpty as NonEmpty
+import Data.Foldable (all, any, foldMap, foldl, foldr)
 import Data.FunctorWithIndex (mapWithIndex)
+import Data.Int as Int
+import Data.Int.Bits (and, complement, or, shl, shr, xor, zshr)
 import Data.Maybe (Maybe(..))
-import Data.String.CodeUnits as String
+import Data.Number as Number
+import Data.String (Pattern(..), Replacement(..))
+import Data.String as String
+import Data.String.CodeUnits as Units
 import Data.Traversable (traverse)
+import Data.Tuple (Tuple(..), fst)
 import Proof (Theorem, holds, qed, theorem)
 
-indexing :: Boolean
-indexing =
+arrays :: Boolean
+arrays =
   Array.index [ 1, 2 ] (-1) == Nothing
-    && Array.index [ 1, 2 ] 1 == Just 2
-    && Array.index [ 1, 2 ] 2 == Nothing
     && Array.insertAt 2 9 [ 1, 2 ] == Just [ 1, 2, 9 ]
-    && Array.insertAt 0 9 [ 1, 2 ] == Just [ 9, 1, 2 ]
     && Array.insertAt 3 9 [ 1, 2 ] == Nothing
-    && Array.insertAt (-1) 9 [ 1, 2 ] == Nothing
     && Array.deleteAt 0 [ 1, 2 ] == Just [ 2 ]
-    && Array.deleteAt 2 [ 1, 2 ] == Nothing
-    && Array.deleteAt (-1) [ 1, 2 ] == Nothing
-    && Array.updateAt 1 9 [ 1, 2 ] == Just [ 1, 9 ]
     && Array.updateAt 2 9 [ 1, 2 ] == Nothing
     && Array.findIndex (_ > 1) [ 1, 2, 3 ] == Just 1
-    && Array.findIndex (_ > 3) [ 1, 2, 3 ] == Nothing
-
-indexingHolds :: Theorem
-indexingHolds = theorem (holds indexing) qed
-
-slicing :: Boolean
-slicing =
-  Array.slice 1 3 [ 1, 2, 3, 4 ] == [ 2, 3 ]
-    && Array.slice (-2) 4 [ 1, 2, 3, 4 ] == [ 3, 4 ]
+    && Array.findLastIndex (_ < 3) [ 1, 2, 3 ] == Just 1
     && Array.slice (-9) (-1) [ 1, 2, 3, 4 ] == [ 1, 2, 3 ]
-    && Array.slice 3 1 [ 1, 2, 3, 4 ] == []
-    && Array.slice 0 9 [ 1, 2 ] == [ 1, 2 ]
     && Array.take (-1) [ 1, 2 ] == []
-    && Array.take 1 [ 1, 2 ] == [ 1 ]
-    && Array.drop (-1) [ 1, 2 ] == [ 1, 2 ]
-    && Array.drop 1 [ 1, 2 ] == [ 2 ]
-
-slicingHolds :: Theorem
-slicingHolds = theorem (holds slicing) qed
-
-building :: Boolean
-building =
-  Array.range 1 3 == [ 1, 2, 3 ]
     && Array.range 3 1 == [ 3, 2, 1 ]
-    && Array.range 2 2 == [ 2 ]
-    && Array.replicate 2 7 == [ 7, 7 ]
     && Array.replicate (-1) 7 == []
-    && Array.zipWith (+) [ 1, 2, 3 ] [ 10, 20 ] == [ 11, 22 ]
+    && Array.zipWith (-) [ 1, 2, 3 ] [ 10, 20 ] == [ -9, -18 ]
     && Array.concat [ [ 1 ], [], [ 2, 3 ] ] == [ 1, 2, 3 ]
     && Array.reverse [ 1, 2, 3 ] == [ 3, 2, 1 ]
-    && Array.snoc [ 1 ] 2 == [ 1, 2 ]
-    && ([ 1, 2 ] >>= \x -> [ x, x * 10 ]) == [ 1, 10, 2, 20 ]
     && ([ (_ + 1), (_ * 2) ] <*> [ 5, 6 ]) == [ 6, 7, 10, 12 ]
-    && Array.last [ 1, 2 ] == Just 2
-    && Array.init [ 1, 2 ] == Just [ 1 ]
-    && mapWithIndex (+) [ 5, 5, 5 ] == [ 5, 6, 7 ]
+    && mapWithIndex (-) [ 5, 5, 5 ] == [ -5, -4, -3 ]
+    && Array.scanl (-) 0 [ 1, 2, 3 ] == [ -1, -3, -6 ]
+    && Array.scanr (-) 0 [ 1, 2, 3 ] == [ 2, -1, 3 ]
+    && Array.partition (_ > 1) [ 1, 2 ] == { yes: [ 2 ], no: [ 1 ] }
 
-buildingHolds :: Theorem
-buildingHolds = theorem (holds building) qed
+arraysHold :: Theorem
+arraysHold = theorem (holds arrays) qed
 
-comparing :: Boolean
-comparing =
-  [ 1, 2 ] < [ 1, 3 ]
-    && [ 1 ] < [ 1, 0 ]
-    && [ 2 ] > [ 1, 9 ]
-    && [ 1 ] /= [ 1, 1 ]
-    && compare ([] :: Array Int) [] == EQ
-    && "Z" < "a"
-    && "a" < "ab"
-    && "" < "a"
-    && "b" > "ab"
-    && false < true
-
-comparingHolds :: Theorem
-comparingHolds = theorem (holds comparing) qed
-
-folding :: Boolean
-folding =
+folds :: Boolean
+folds =
   foldl (-) 10 [ 1, 2, 3 ] == 4
     && foldr (-) 10 [ 1, 2, 3 ] == -8
-    && sum [ 1, 2, 3 ] == 6
     && any (_ > 2) [ 1, 2, 3 ]
     && not (all (_ > 2) [ 1, 2, 3 ])
     && foldMap (\x -> [ x, x ]) [ 1, 2 ] == [ 1, 1, 2, 2 ]
     && traverse (\x -> [ x, x + 10 ]) [ 1, 2 ] == [ [ 1, 2 ], [ 1, 12 ], [ 11, 2 ], [ 11, 12 ] ]
-    && traverse (\x -> if x > 1 then Just x else Nothing) [ 1, 2 ] == Nothing
+    && Array.fromFoldable (Just 1) == [ 1 ]
+    && [ 1 ] < [ 1, 0 ]
+    && [ 2 ] > [ 1, 9 ]
+    && "Z" < "a"
+    && false < true
 
-foldingHolds :: Theorem
-foldingHolds = theorem (holds folding) qed
+foldsHold :: Theorem
+foldsHold = theorem (holds folds) qed
+
+-- | Sorting keeps the order of what compares as equal.
+sorted :: Boolean
+sorted =
+  Array.sortWith fst [ Tuple 2 "a", Tuple 1 "b", Tuple 2 "c", Tuple 1 "d" ] == [ Tuple 1 "b", Tuple 1 "d", Tuple 2 "a", Tuple 2 "c" ]
+    && Array.nub [ 3, 1, 3, 2, 1 ] == [ 3, 1, 2 ]
+    && Array.nubByEq (\x y -> x == y + 1) [ 3, 2, 1 ] == [ 3, 1 ]
+    && map NonEmpty.toArray (Array.groupBy (\x y -> x < y) [ 1, 3, 2, 1, 5 ]) == [ [ 1, 3, 2 ], [ 1, 5 ] ]
+    && Array.intersperse 0 [ 1, 2, 3 ] == [ 1, 0, 2, 0, 3 ]
+    && Array.deleteBy (\x y -> x == y + 1) 3 [ 3, 2, 1 ] == [ 3, 1 ]
+
+sortedHolds :: Theorem
+sortedHolds = theorem (holds sorted) qed
 
 strings :: Boolean
 strings =
-  String.length "a😀" == 3
-    && String.take 2 "hello" == "he"
-    && String.take (-1) "hello" == ""
-    && String.drop (-1) "hello" == "hello"
-    && String.drop 9 "hello" == ""
-    && String.toCharArray "ab" == [ 'a', 'b' ]
-    && String.fromCharArray [ 'a', 'b' ] == "ab"
-    && String.singleton 'a' == "a"
-    && show 120 == "120"
-    && show (-7) == "-7"
-    && show 0 == "0"
+  Units.indexOf' (Pattern "") 6 "hello" == Nothing
+    && Units.lastIndexOf (Pattern "l") "hello" == Just 3
+    && Units.lastIndexOf' (Pattern "l") 2 "hello" == Just 2
+    && String.stripSuffix (Pattern "he") "hello" == Nothing
+    && String.split (Pattern ",") "a,b,,c" == [ "a", "b", "", "c" ]
+    && String.joinWith ", " [ "a", "b" ] == "a, b"
+    && Units.slice (-3) (-1) "hello" == "ll"
+    && (Units.splitAt 1 "ab").before == "a"
+    && String.trim " \t\n a b \x3000\xFEFF" == "a b"
+    && String.replace (Pattern "a") (Replacement "b") "aa" == "ba"
+    && String.replaceAll (Pattern "a") (Replacement "bc") "aXa" == "bcXbc"
+    && Units.charAt 1 "ab" == Just 'b'
+    && Units.toChar "ab" == Nothing
+    && Units.countPrefix (_ /= 'c') "abcab" == 2
+    && Units.fromCharArray (Units.toCharArray "ab") == "ab"
+    && show "\n\"\x0000012" == "\"\\n\\\"\\1\\&2\""
+    && show '\'' == "'\\''"
+    && show [ 1, -2 ] == "[1,-2]"
 
 stringsHold :: Theorem
 stringsHold = theorem (holds strings) qed
 
-infinity :: Number
-infinity = 1.0 / 0.0
+-- | 😀 takes two code units, and half of it is a string too.
+points :: Boolean
+points =
+  String.length "a😀b" == 3
+    && String.take 2 "a😀b" == "a😀"
+    && String.drop 2 "a😀b" == "b"
+    && String.codePointAt 1 "a😀b" == String.codePointAt 0 "😀"
+    && String.fromCodePointArray (String.toCodePointArray "a😀b") == "a😀b"
+    && String.singleton (String.codePointFromChar 'a') == "a"
+    && String.countPrefix (_ == String.codePointFromChar 'a') "aab" == 2
 
-notANumber :: Number
-notANumber = 0.0 / 0.0
+pointsHold :: Theorem
+pointsHold = theorem (holds points) qed
+
+ints :: Boolean
+ints =
+  2147483647 + 1 == (-2147483647) - 1
+    && 65536 * 65536 == 0
+    && (-7) / 2 == (-4)
+    && (-7) / (-2) == 4
+    && (-7) `mod` 2 == 1
+    && 7 / 0 == 0
+    && 7 `mod` 0 == 0
+    && Int.quot (-7) 2 == -3
+    && Int.rem (-7) 2 == -1
+    && Int.pow 2 31 == bottom
+    && Int.toStringAs Int.hexadecimal (-255) == "-ff"
+    && Int.fromStringAs Int.hexadecimal "fF" == Just 255
+    && Int.fromString "2147483648" == Nothing
+    && and 6 (-4) == 4
+    && or 6 (-8) == -2
+    && xor 6 3 == 5
+    && complement 0 == -1
+    && shl 1 (-1) == bottom
+    && shr (-8) 33 == -4
+    && zshr (-1) 28 == 15
+
+intsHold :: Theorem
+intsHold = theorem (holds ints) qed
 
 numbers :: Boolean
 numbers =
-  notANumber /= notANumber
-    && not (notANumber < 1.0)
-    && not (notANumber <= notANumber)
+  Number.nan /= Number.nan
+    && not (Number.nan <= Number.nan)
+    && compare Number.nan 1.0 == GT
     && 0.0 == 0.0 * (-1.0)
-    && 1.0 / (0.0 * (-1.0)) == 0.0 - infinity
-    && infinity - infinity /= infinity - infinity
-    && infinity > 1.7976931348623157e308
-    && 5.0e-324 / 2.0 == 0.0
-    && 9007199254740992.0 + 1.0 == 9007199254740992.0
-    && 0.1 * 3.0 == 0.30000000000000004
     && 1.0 / 3.0 == 0.3333333333333333
-    && compare 1.0 2.0 == LT
-    && compare notANumber 1.0 == GT
-    && 2.0 >= 2.0
-    && negate 2.5 == 0.0 - 2.5
+    && 5.0e-324 / 2.0 == 0.0
+    && 9007199254740992.0 + 1.0 - 1.0 == 9007199254740991.0
+    && Number.floor (-0.5) == -1.0
+    && 1.0 / Number.ceil (-0.5) == -Number.infinity
+    && Number.trunc (-2.7) == -2.0
+    && Number.round (-2.5) == -2.0
+    && Number.abs (-2.5) == 2.5
+    && Number.sqrt 2.0 == 1.4142135623730951
+    && not (Number.isFinite Number.infinity)
+    && Int.toNumber (-3) == -3.0
+    && Int.fromNumber 3.5 == Nothing
+    && Int.fromNumber (-2147483648.0) == Just bottom
+    && Int.ceil 1.0e10 == top
 
 numbersHold :: Theorem
 numbersHold = theorem (holds numbers) qed
+
+-- | True for any comparison.
+sortKeepsLength :: forall a. Ord a => Array a -> Theorem
+sortKeepsLength xs = theorem (holds (Array.length (Array.sort xs) == Array.length xs)) qed

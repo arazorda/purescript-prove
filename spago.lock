@@ -85,9 +85,7 @@
           ]
         },
         "test": {
-          "dependencies": [
-            "prove-examples"
-          ]
+          "dependencies": []
         }
       },
       "prove-examples": {

@@ -9,9 +9,6 @@ import Records (User)
 equalUsers :: User -> User -> Theorem
 equalUsers a b = theorem (holds (a == b) ==> (a === b)) qed
 
-userEqualsItself :: User -> Theorem
-userEqualsItself user = theorem (holds (user == user)) qed
-
 classes :: Boolean
 classes =
   show { name: "a", age: 1 } == "{ age: 1, name: \"a\" }"

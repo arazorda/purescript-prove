@@ -23,7 +23,3 @@ package:
     - strings
     - transformers
     - tuples
-  test:
-    main: Test.Main
-    dependencies:
-      - prove-examples

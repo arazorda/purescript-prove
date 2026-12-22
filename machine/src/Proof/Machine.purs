@@ -62,8 +62,6 @@ newtype Rule state action = Rule
   , since :: state -> Boolean
   , step :: state -> action -> state -> Boolean
   , action :: action -> Boolean
-  -- | What to show of a state besides itself.
-  , view :: state -> String
   }
 
 -- | States that are equal count as one, so the `Ord` instance has to tell apart
@@ -84,7 +82,7 @@ everyState { start, actions, step } rules = EveryState \use -> use
           pure n
 
 rule :: forall state action. String -> String -> (state -> Boolean) -> Rule state action
-rule kind name state = Rule { kind, name, state, since: const true, step: \_ _ _ -> true, action: const false, view: const "" }
+rule kind name state = Rule { kind, name, state, since: const true, step: \_ _ _ -> true, action: const false }
 
 -- | True in every state.
 always :: forall state action. String -> (state -> Boolean) -> Rule state action
@@ -101,9 +99,9 @@ eachStep name step = case rule "eachStep" name (const true) of
 -- |
 -- | What is `always` true of the design is then true here as well. That it gets anywhere
 -- | isn't part of this, so that needs an `eventually`.
-follows :: forall state action simple design. Eq simple => Show simple => String -> Machine simple design -> (state -> simple) -> Rule state action
-follows name design toDesign = case rule "follows" name (\state -> elem (toDesign state) design.start) of
-  Rule r -> Rule r { step = \before _ after -> allowed (toDesign before) (toDesign after), view = show <<< toDesign }
+follows :: forall state action simple design. Eq simple => String -> Machine simple design -> (state -> simple) -> Rule state action
+follows name design toDesign = case eachStep ("following " <> name) (\before _ after -> allowed (toDesign before) (toDesign after)) of
+  Rule r -> Rule r { state = \state -> elem (toDesign state) design.start }
   where
   allowed before after = before == after || any (\action -> design.step before action == after) design.actions
 

@@ -83,9 +83,10 @@ try {
 } catch (e) {
   output = e.stdout;
 }
+const differs = (text) => ((process.exitCode = 1), console.log(text));
 const lines = output.split("\n").filter(Boolean);
 const plain = (text = "") => text.replace(/[()]/g, "").trim();
-if (lines.length !== cases.length) console.log(`Lean answered ${lines.length} of ${cases.length}: ${output.slice(0, 500)}`);
+if (lines.length !== cases.length) differs(`Lean answered ${lines.length} of ${cases.length}: ${output.slice(0, 500)}`);
 else cases.forEach(([lean, js], i) => {
-  if (plain(lines[i]) !== plain(js)) console.log(`${lean}: Lean ${lines[i]}, JavaScript ${js}`);
+  if (plain(lines[i]) !== plain(js)) differs(`${lean}: Lean ${lines[i]}, JavaScript ${js}`);
 });

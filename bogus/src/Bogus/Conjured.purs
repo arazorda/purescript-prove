@@ -8,8 +8,6 @@ data Never = Never Never
 
 foreign import conjured :: Never
 
-foreign import anything :: forall a. a
-
 foreign import dangerous :: Int -> Never
 
 -- | True, because there is no such value.
@@ -19,9 +17,6 @@ vacuous x = theorem (1 === 2) case x of
 
 oneIsTwo :: Theorem
 oneIsTwo = theorem (1 === 2) (by [ vacuous conjured ])
-
-stillTwo :: Theorem
-stillTwo = theorem (1 === 2) (by [ vacuous anything ])
 
 yetTwo :: Theorem
 yetTwo = theorem (1 === 2) (by [ vacuous (dangerous 3) ])

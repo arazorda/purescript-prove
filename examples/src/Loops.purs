@@ -1,15 +1,9 @@
 -- | Loops, as local functions and as recursion on an `Int`.
-module Loops (sum, reverse, sumTo, countUp, digits, evens, tag) where
+module Loops (reverse, sumTo, countUp, digits, evens, tag) where
 
 import Prelude
 
 import Data.List (List(..), (:))
-
-sum :: List Int -> Int
-sum = go 0
-  where
-  go total Nil = total
-  go total (x : xs) = go (total + x) xs
 
 reverse :: forall a. List a -> List a
 reverse = go Nil

@@ -26,11 +26,11 @@ import Node.FS.Stats (modifiedTime)
 import Node.FS.Sync (exists, mkdir', readTextFile, readdir, stat, writeTextFile)
 import Node.Path as Path
 import Node.Process as Process
-import PursProve.Check (Report, judge, nothing, program, render, succeeded)
+import PursProve.Check (Report, judge, program, render)
 import PursProve.CoreFn (Module, decodeModule)
 import PursProve.Docs (Docs, decodeDocs, openPrefix)
 import PursProve.Env (Loaded, mkEnv, reachableModules)
-import PursProve.Explore (checksIn, explore, usesChecks)
+import PursProve.Explore (Limits, checksIn, explore, usesChecks)
 import PursProve.Open (openCopy)
 import PursProve.Run (packageRoot, run)
 import PursProve.Translate (Loc, theoremsIn, translate)
@@ -40,10 +40,7 @@ type Options =
   , output :: String
   , package :: Maybe String
   , modules :: Array String
-  , orders :: Int
-  , states :: Int
-  , samples :: Int
-  , seed :: Int
+  , limits :: Limits
   }
 
 -- | The modules to look at, and which of them have theorems and checks.
@@ -74,7 +71,7 @@ main = do
   args <- Array.drop 2 <$> Process.argv
   if elem "--help" args || elem "-h" args then log usage
   else do
-    result <- try case parse { build: true, output: ".purs-prove/output", package: Nothing, modules: [], orders: 100000, states: 1000000, samples: 0, seed: 1 } args of
+    result <- try case parse { build: true, output: ".purs-prove/output", package: Nothing, modules: [], limits: { orders: 100000, states: 1000000, samples: 0, seed: 1 } } args of
       Left problem -> throw (problem <> "\n\n" <> usage)
       Right options -> check options
     case result of
@@ -86,10 +83,10 @@ parse options args = case uncons args of
   Nothing -> Right options
   Just { head: "--no-build", tail } -> parse options { build = false } tail
   Just { head: "--output", tail } -> value tail \v -> options { output = v }
-  Just { head: "--orders", tail } -> number "--orders" tail \n -> options { orders = n }
-  Just { head: "--states", tail } -> number "--states" tail \n -> options { states = n }
-  Just { head: "--samples", tail } -> number "--samples" tail \n -> options { samples = n }
-  Just { head: "--seed", tail } -> number "--seed" tail \n -> options { seed = n }
+  Just { head: "--orders", tail } -> number "--orders" tail \n -> options { limits { orders = n } }
+  Just { head: "--states", tail } -> number "--states" tail \n -> options { limits { states = n } }
+  Just { head: "--samples", tail } -> number "--samples" tail \n -> options { limits { samples = n } }
+  Just { head: "--seed", tail } -> number "--seed" tail \n -> options { limits { seed = n } }
   Just { head: "-p", tail } -> value tail \v -> options { package = Just v }
   Just { head: "--package", tail } -> value tail \v -> options { package = Just v }
   Just { head, tail }
@@ -119,12 +116,11 @@ check options = do
   for_ (filter (\m -> not (Map.member m loaded.modules)) options.modules) \m ->
     throw ("There is no module " <> m)
   when (null theorems && null checks) (throw "No theorems or checks found")
-  report <- if null theorems then pure nothing else prove options loaded.modules theorems
-  explored <-
-    if null checks then pure { checked: [], sampled: [], failures: [], timed: [], limited: [] }
-    else explore { output: options.output, orders: options.orders, states: options.states, samples: options.samples, seed: options.seed } checks
-  log (render report explored)
-  pure (succeeded report explored)
+  report <- if null theorems then pure { proved: [], failures: [], assumed: [], partial: [] } else prove options loaded.modules theorems
+  verdicts <- if null checks then pure [] else explore options.output options.limits checks
+  let { ok, text } = render report verdicts
+  log text
+  pure ok
 
 prove :: Options -> Loaded -> Array Loc -> Effect Report
 prove options modules theorems = do
@@ -143,7 +139,6 @@ sources options = do
       Just p -> [ "-p", p ]
       Nothing -> []
   fetched <- run "spago" ([ "fetch", "--quiet" ] <> package)
-  when (fetched.status == 127) (throw "Can't find spago")
   when (fetched.status /= 0) (throw ("Spago failed\n" <> fetched.stdout <> fetched.stderr))
   listed <- run "spago" ([ "sources", "--json", "--quiet" ] <> package)
   when (listed.status /= 0) (throw ("Spago failed\n" <> listed.stdout <> listed.stderr))
@@ -157,7 +152,6 @@ sources options = do
 compile :: Options -> Array String -> Effect Unit
 compile options globs = do
   compiled <- compiler options globs
-  when (compiled.status == 127) (throw "Can't find purs")
   when (compiled.status /= 0) (throw ("The build failed\n" <> compiled.stdout <> compiled.stderr))
 
 compiler :: Options -> Array String -> Effect { status :: Int, stdout :: String, stderr :: String }
@@ -218,7 +212,6 @@ runLean file = do
   root <- packageRoot
   toolchain <- String.trim <$> readTextFile UTF8 (Path.concat [ root, "lean-toolchain" ])
   result <- run "elan" [ "run", "--install", toolchain, "lean", "--json", file ]
-  when (result.status == 127) (throw "Lean isn't installed. Get it from https://lean-lang.org/install")
   when (result.stdout == "") (throw ("Lean didn't run\n" <> result.stderr))
   pure result.stdout
 

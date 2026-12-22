@@ -11,9 +11,6 @@ rename name x = x { name = name }
 nameOf :: forall r. { name :: String | r } -> String
 nameOf = _.name
 
-greet :: forall r. { name :: String | r } -> String
-greet x = "hello " <> nameOf x
-
 type User = { name :: String, age :: Int }
 
 birthday :: forall r. { age :: Int | r } -> { age :: Int | r }

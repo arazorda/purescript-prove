@@ -9,7 +9,7 @@ import Data.Either (Either(..))
 import Effect.Aff (Aff, Milliseconds(..), delay)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
-import Effect.Exception (Error, error, message)
+import Effect.Exception (error)
 
 -- | Tries again after each failure, this many times at most.
 retry :: forall a. Int -> Aff a -> Aff a
@@ -50,13 +50,3 @@ poll action = do
   action
   delay (Milliseconds 1000.0)
   poll action
-
-countDown :: Int -> Aff Unit
-countDown n = when (n > 0) do
-  liftEffect (log (show n))
-  countDown (n - 1)
-
-explain :: Either Error Int -> String
-explain = case _ of
-  Left e -> message e
-  Right n -> show n

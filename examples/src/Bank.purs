@@ -5,15 +5,7 @@ import Prelude
 
 import Data.Maybe (Maybe(..))
 
-data Currency = Gel | Usd
-
-derive instance Eq Currency
-
-newtype Cents = Cents Int
-
-derive newtype instance Eq Cents
-
-type Account = { balance :: Int, currency :: Currency }
+type Account = { balance :: Int, owner :: String }
 
 withdraw :: Int -> Account -> Maybe Account
 withdraw amount account
@@ -34,10 +26,6 @@ derive instance Eq a => Eq (List a)
 
 class Size a where
   size :: a -> Int
-
-instance Size Currency where
-  size Gel = 1
-  size Usd = 2
 
 instance Size a => Size (List a) where
   size Nil = 0

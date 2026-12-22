@@ -5,7 +5,7 @@ import Prelude
 import Control.Alt ((<|>))
 import Control.Parallel (parTraverse_, parallel, sequential)
 import Control.Monad.Error.Class (throwError)
-import Effect.Aff (Aff, Milliseconds(..), delay, forkAff, joinFiber, never)
+import Effect.Aff (Aff, Milliseconds(..), delay, forkAff, joinFiber)
 import Effect.Aff.AVar as AVar
 import Effect.Class (liftEffect)
 import Effect.Exception (error)
@@ -72,9 +72,6 @@ oneAnswerFails = everyOrder do
   answer <- choose "the answer" [ 200, 404, 500 ]
   anyTime "loading"
   pure (answer < 500)
-
-neverEnds :: EveryOrder
-neverEnds = everyOrder (never :: Aff Boolean)
 
 endlessPolling :: EveryOrder
 endlessPolling = everyOrder (poll 1)

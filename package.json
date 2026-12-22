@@ -9,7 +9,7 @@
   "scripts": {
     "build": "spago build -p prove-cli && node scripts/bundle.mjs",
     "prove": "npm run build && node bin/purs-prove.js -p prove-examples",
-    "test": "npm run build && spago test -p prove-cli",
+    "test": "npm run build && node --test \"cli/test/*.mjs\"",
     "format": "purs-tidy format-in-place \"lib/src/**/*.purs\" \"cli/**/*.purs\" \"aff/src/**/*.purs\" \"machine/src/**/*.purs\" \"examples/src/**/*.purs\"",
     "format:check": "purs-tidy check \"lib/src/**/*.purs\" \"cli/**/*.purs\" \"aff/src/**/*.purs\" \"machine/src/**/*.purs\" \"examples/src/**/*.purs\"",
     "prepack": "npm run build"

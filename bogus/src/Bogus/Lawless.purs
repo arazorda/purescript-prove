@@ -2,7 +2,8 @@
 module Bogus.Lawless where
 
 import Prelude
-import Proof (Theorem, holds, qed, theorem)
+import Data.Array (reverse, sort)
+import Proof (Theorem, holds, qed, theorem, (===))
 
 data Odd = Odd
 
@@ -14,3 +15,6 @@ reflexive a = theorem (holds (a == a)) qed
 
 oddReflexive :: Odd -> Theorem
 oddReflexive a = theorem (holds (a == a)) qed
+
+sortedTheSame :: forall a. Ord a => Array a -> Theorem
+sortedTheSame xs = theorem (sort (reverse xs) === sort xs) qed

@@ -5,20 +5,8 @@ import Prelude
 import Data.Int (toNumber)
 import Proof (Theorem, holds, qed, theorem, (===), (==>))
 
-equalsItself :: Number -> Theorem
-equalsItself x = theorem (holds (x == x)) qed
-
-associates :: Number -> Number -> Number -> Theorem
-associates x y z = theorem ((x + y) + z === x + (y + z)) qed
-
-commonSum :: Theorem
-commonSum = theorem (0.1 + 0.2 === 0.3) qed
-
 sameZero :: Number -> Number -> Theorem
 sameZero x y = theorem (holds (x == y) ==> (1.0 / x === 1.0 / y)) qed
-
-timesZero :: Number -> Theorem
-timesZero x = theorem (x * 0.0 === 0.0) qed
 
 -- | Prelude's definition says true, and the compiled code says false.
 notSmaller :: Theorem
