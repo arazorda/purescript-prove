@@ -1,4 +1,9 @@
 -- | Every value of a type, or a few small ones if it has too many.
+-- |
+-- | The `Generic` fallback enumerates constructors eagerly, so calling `values` or
+-- | `valuesFrom` on a recursive `Generic` type (such as `List` or a recursive tree)
+-- | does not terminate. Define a custom `Values` instance or pass an explicit list
+-- | of actions instead.
 module Proof.Machine.Values
   ( Bounds
   , class GenericValues
@@ -32,12 +37,19 @@ small = { ints: (-3) .. 3, strings: [ "", "a", "b" ], chars: [ 'a', 'b' ], longe
 
 -- | Every value of a type, with the numbers from -3 to 3, the strings "", "a" and "b",
 -- | and arrays of at most two elements. Types of your own need a `Generic` instance.
+-- |
+-- | Does not terminate on recursive `Generic` types (such as `List` or recursive
+-- | trees); give them a custom `Values` instance or an explicit action list instead.
 values :: forall a. Values a => Array a
 values = valuesFrom small
 
 class Values a where
   -- | Like `values`, but with other numbers and strings, such as
   -- | `valuesFrom small { ints = [ 0, 100 ] }`.
+  -- |
+  -- | The `Generic` fallback instance does not terminate on recursive types (such as
+  -- | `List` or recursive trees); define a custom `Values` instance or pass an
+  -- | explicit action list instead.
   valuesFrom :: Bounds -> Array a
 
 instance Values Int where

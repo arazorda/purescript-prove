@@ -4,7 +4,7 @@
 -- |
 -- | Machines with too many states are tried in part. States it hasn't gone on from are then
 -- | treated as if nothing was known about them, so what it finds is still right.
-module Proof.Machine.Search (Machine, Result, Rule(..), Settings, search) where
+module Proof.Machine.Search (Machine, Result, Rule(..), Settings, changes, search) where
 
 import Prelude
 
@@ -16,13 +16,11 @@ import Data.Array.ST as STArray
 import Data.Either (Either(..))
 import Data.Foldable (fold)
 import Data.Function (applyN)
-import Data.List (List(..), toUnfoldable, (:))
+import Data.List (List(..), reverse, toUnfoldable, (:))
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
-import Data.String (Pattern(..), joinWith, stripPrefix)
-import Data.String.Regex (replace, split)
-import Data.String.Regex.Flags (global, noFlags)
-import Data.String.Regex.Unsafe (unsafeRegex)
+import Data.String (Pattern(..), joinWith)
+import Data.String.CodeUnits as CodeUnits
 import Data.Traversable (mapAccumL, traverse)
 import Effect (Effect, foreachE)
 import Effect.Exception (message, throw, throwException, try)
@@ -37,6 +35,9 @@ import Unsafe.Reference (unsafeRefEq)
 -- |
 -- | Everything that can happen has to be an action, also what comes from the outside,
 -- | such as an answer or a timeout.
+-- |
+-- | If `start` is empty, zero states are reachable: universal rules hold vacuously
+-- | ("checked" with "0 states") and `CanReach` rules fail.
 type Machine state action =
   { start :: Array state
   , actions :: Array action
@@ -92,7 +93,7 @@ search machine rules { limit, samples, seed } = do
     Just b, _ -> failed (described b)
     _, Just { name } | some == all -> failed (show name <> " is true in none of the " <> amount)
     _, _ | some == all -> pure { verdict: "checked", text: amount }
-    _, _ | samples == 0 -> failed ("not finished: nothing is wrong with the first " <> amount <> ", but there are more. Give it fewer actions, limit it with `onlyWhile`, raise `--states`, or try some of the others with `--samples`")
+    _, _ | samples <= 0 -> failed ("not finished: nothing is wrong with the first " <> amount <> ", but there are more. Give it fewer actions, limit it with `onlyWhile`, raise `--states`, or try some of the others with `--samples`")
     _, _ -> do
       found <- sample goals
       unseen <- head <$> Ref.read goals
@@ -252,7 +253,7 @@ search machine rules { limit, samples, seed } = do
           rest <- dropWhile (\action -> not (any (takes action) steps)) <$> Ref.read todo
           Ref.write (drop 1 rest) todo
           pure (head rest >>= \action -> find (takes action) steps)
-    0 # tailRecM \n -> if n == samples then pure (Done Nothing) else maybe (Loop (n + 1)) (Done <<< Just) <$> randomly
+    0 # tailRecM \n -> if n >= samples then pure (Done Nothing) else maybe (Loop (n + 1)) (Done <<< Just) <$> randomly
 
 -- | Leaves out what it can from the actions that were taken.
 shorten :: (Array Int -> Effect (Maybe Broken)) -> Broken -> Effect Broken
@@ -287,8 +288,56 @@ count n what = show n <> " " <> what <> if n == 1 then "" else "s"
 
 -- | Only what is different, for records.
 changes :: String -> String -> String
-changes before after = if isJust (stripPrefix (Pattern "{") after) && not (null different) then joinWith ", " different else after
+changes before after = case recordFields before, recordFields after of
+  Just old, Just new ->
+    let
+      different = catMaybes (mapWithIndex (\n field -> if index old n == Just field then Nothing else Just field) new)
+    in
+      if null different then after else joinWith ", " different
+  _, _ -> after
+
+-- | Splits a `Show`-formatted record string into its top-level `field: value` entries.
+recordFields :: String -> Maybe (Array String)
+recordFields text = do
+  inner <- CodeUnits.stripPrefix (Pattern "{ ") text >>= CodeUnits.stripSuffix (Pattern " }")
+  go 0 0 Nil false Nil inner
   where
-  fields = split (unsafeRegex ", (?=\\w+: )" noFlags) <<< replace (unsafeRegex "^{ | }$" global) ""
-  old = fields before
-  different = catMaybes (mapWithIndex (\n new -> if index old n == Just new then Nothing else Just new) (fields after))
+  go start i stack hasColon acc s = case CodeUnits.charAt i s of
+    Nothing -> case stack of
+      Nil | hasColon -> Just (toUnfoldable (reverse (CodeUnits.slice start i s : acc)))
+      _ -> Nothing
+    Just '"' -> case skipQuoted '"' (i + 1) s of
+      Just next -> go start next stack hasColon acc s
+      Nothing -> Nothing
+    Just '\'' | not (maybe false isIdentChar (CodeUnits.charAt (i - 1) s)) -> case skipQuoted '\'' (i + 1) s of
+      Just next -> go start next stack hasColon acc s
+      Nothing -> Nothing
+    Just '{' -> go start (i + 1) ('}' : stack) hasColon acc s
+    Just '[' -> go start (i + 1) (']' : stack) hasColon acc s
+    Just '(' -> go start (i + 1) (')' : stack) hasColon acc s
+    Just c | c == '}' || c == ']' || c == ')' -> case stack of
+      expected : rest | expected == c -> go start (i + 1) rest hasColon acc s
+      _ -> Nothing
+    Just ':' | Nil <- stack, CodeUnits.charAt (i + 1) s == Just ' ' ->
+      go start (i + 2) stack true acc s
+    Just ',' | Nil <- stack, CodeUnits.charAt (i + 1) s == Just ' ' ->
+      if hasColon then go (i + 2) (i + 2) stack false (CodeUnits.slice start i s : acc) s
+      else Nothing
+    Just _ -> go start (i + 1) stack hasColon acc s
+
+skipQuoted :: Char -> Int -> String -> Maybe Int
+skipQuoted quote = go
+  where
+  go i s = case CodeUnits.charAt i s of
+    Nothing -> Nothing
+    Just '\\' -> if isJust (CodeUnits.charAt (i + 1) s) then go (i + 2) s else Nothing
+    Just c | c == quote -> Just (i + 1)
+    Just _ -> go (i + 1) s
+
+isIdentChar :: Char -> Boolean
+isIdentChar c =
+  (c >= 'a' && c <= 'z')
+    || (c >= 'A' && c <= 'Z')
+    || (c >= '0' && c <= '9')
+    || c == '_'
+    || c == '\''

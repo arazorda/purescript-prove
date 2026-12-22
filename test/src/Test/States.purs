@@ -8,13 +8,15 @@ import Prelude
 import Data.Array (all, any, concatMap, elem, filter, length, mapWithIndex, nub, null, range, replicate, (..))
 import Data.Int (pow)
 import Data.Int.Bits ((.&.))
+import Data.Maybe (Maybe(..))
+import Data.String (Pattern(..), contains)
 import Data.Traversable (for, sequence)
 import Effect (Effect)
 import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
 import Proof.Machine (EveryState(..), Rule, always, canReach, eachStep, eventually, everyState, fair, leadsTo, onlyWhile, settles, stopsOnlyWhen, stronglyFair)
 import Proof.Machine.Forever (at)
-import Proof.Machine.Search (Settings)
+import Proof.Machine.Search (Settings, changes)
 import Test.Random (Random, below, chance, newRandom)
 import Test.Report (equal, holds, report, test)
 
@@ -47,6 +49,8 @@ main = report do
   compared random "eventually" Eventually 3000
   compared random "leadsTo" LeadsTo 3000
   compared random "settles" Settles 3000
+  recordDiffing
+  edgeCases
 
 compared :: Random -> String -> Kind -> Int -> Aff Unit
 compared random name kind runs = test (name <> " is decided as by a simpler search") do
@@ -158,3 +162,158 @@ subsets xs =
   if null xs then []
   else (1 .. (pow 2 (length xs) - 1)) <#> \bits ->
     map _.x (filter (\{ i } -> bits .&. pow 2 i /= 0) (mapWithIndex { i: _, x: _ } xs))
+
+recordDiffing :: Aff Unit
+recordDiffing = test "changes diffs top-level record fields accurately" do
+  -- Nested records
+  equal "nested record change"
+    "a: { x: 1, y: 9 }"
+    (changes (show { a: { x: 1, y: 2 }, b: 3 }) (show { a: { x: 1, y: 9 }, b: 3 }))
+  equal "deeply nested record change"
+    "a: { x: { p: 1, q: 3 }, y: 2 }"
+    (changes (show { a: { x: { p: 1, q: 2 }, y: 2 }, b: 3 }) (show { a: { x: { p: 1, q: 3 }, y: 2 }, b: 3 }))
+  equal "sibling field with unchanged nested record"
+    "b: 4"
+    (changes (show { a: { x: 1, y: 2 }, b: 3 }) (show { a: { x: 1, y: 2 }, b: 4 }))
+
+  -- Arrays of records and parenthesized values
+  equal "array of records changed"
+    "items: [{ x: 1, y: 9 },{ x: 3, y: 4 }]"
+    (changes (show { items: [ { x: 1, y: 2 }, { x: 3, y: 4 } ], n: 2 }) (show { items: [ { x: 1, y: 9 }, { x: 3, y: 4 } ], n: 2 }))
+  equal "other field changed alongside array of records"
+    "n: 3"
+    (changes (show { items: [ { x: 1, y: 2 }, { x: 3, y: 4 } ], n: 2 }) (show { items: [ { x: 1, y: 2 }, { x: 3, y: 4 } ], n: 3 }))
+  equal "parenthesized Just record"
+    "a: (Just { x: 1, y: 9 })"
+    (changes (show { a: Just { x: 1, y: 2 }, b: 3 }) (show { a: Just { x: 1, y: 9 }, b: 3 }))
+
+  -- Strings containing field-like separators, quotes, escapes, and brackets
+  equal "string containing comma-field pattern"
+    "a: \"hello, b: 2\""
+    (changes (show { a: "hello, b: 1", b: 1 }) (show { a: "hello, b: 2", b: 1 }))
+  equal "string with escaped quote before comma-field pattern"
+    "a: \"x\\\", b: 2\""
+    (changes (show { a: "x\", b: 1", b: 1 }) (show { a: "x\", b: 2", b: 1 }))
+  equal "string ending in escaped backslash"
+    "b: 2"
+    (changes (show { a: "\\", b: 1 }) (show { a: "\\", b: 2 }))
+  equal "string with unbalanced brackets"
+    "b: 2"
+    (changes (show { a: "{[(, b: 1", b: 1 }) (show { a: "{[(, b: 1", b: 2 }))
+
+  -- Char literals and identifiers with primes
+  equal "char literal with double quote"
+    "b: 2"
+    (changes (show { a: '"', b: 1 }) (show { a: '"', b: 2 }))
+  equal "char literal with escaped single quote"
+    "b: 2"
+    (changes (show { a: '\'', b: 1 }) (show { a: '\'', b: 2 }))
+  equal "char literal with escaped backslash"
+    "b: 2"
+    (changes (show { a: '\\', b: 1 }) (show { a: '\\', b: 2 }))
+  equal "char literal with open brace"
+    "b: 2"
+    (changes (show { a: '{', b: 1 }) (show { a: '{', b: 2 }))
+  equal "identifiers with prime apostrophes"
+    "b: Bar'"
+    (changes "{ a: Foo', b: Baz' }" "{ a: Foo', b: Bar' }")
+  equal "field names with prime apostrophes"
+    "y': 3"
+    (changes "{ x': 1, y': 2 }" "{ x': 1, y': 3 }")
+
+  -- Quoted field names
+  equal "non-word field names from Show"
+    "c d: 3"
+    (changes (show { "a-b": 1, "c d": 2 }) (show { "a-b": 1, "c d": 3 }))
+  equal "quoted field names containing comma"
+    "\"c\": 3"
+    (changes "{ \"a, b\": 1, \"c\": 2 }" "{ \"a, b\": 1, \"c\": 3 }")
+
+  -- Unchanged records, empty records, and non-record states
+  equal "unchanged record returns after"
+    "{ a: 1, b: 2 }"
+    (changes "{ a: 1, b: 2 }" "{ a: 1, b: 2 }")
+  equal "empty record returns after"
+    "{}"
+    (changes (show {}) (show {}))
+  equal "non-record Int states"
+    "2"
+    (changes (show 1) (show 2))
+  equal "non-record array of records"
+    "[{ x: 1, y: 9 }]"
+    (changes (show [ { x: 1, y: 2 } ]) (show [ { x: 1, y: 9 } ]))
+  equal "braced non-record expression"
+    "{ a: 1 } + { b: 3 }"
+    (changes "{ a: 1 } + { b: 2 }" "{ a: 1 } + { b: 3 }")
+  equal "non-record to record transition"
+    "{ a: 1, b: 2 }"
+    (changes "Init" "{ a: 1, b: 2 }")
+
+  -- End-to-end through everyState counterexample output
+  let
+    nestedMachine = everyState
+      { start: [ { a: { x: 1, y: 2 }, b: 3 } ]
+      , actions: [ unit ]
+      , step: \s _ -> s { a { y = 9 } }
+      }
+      [ always "y stays small" \s -> s.a.y < 5 ]
+  case nestedMachine of
+    EveryState run -> do
+      res <- liftEffect (run { limit: 100, samples: 0, seed: 1 })
+      equal "nested counterexample verdict" "failed" res.verdict
+      holds ("expected clean nested diff in:\n" <> res.text) (contains (Pattern "     a: { x: 1, y: 9 }") res.text)
+      holds ("unexpected garbled diff in:\n" <> res.text) (not (contains (Pattern "     y: 9 }") res.text))
+
+edgeCases :: Aff Unit
+edgeCases = test "negative samples, non-positive limits, and empty start terminate cleanly" do
+  let
+    endless = everyState
+      { start: [ 0 ]
+      , actions: [ 1 ]
+      , step: (+)
+      }
+      [ always "non-negative" (_ >= 0) ]
+    runMachine m settings = case m of
+      EveryState run -> liftEffect (run settings)
+
+  -- Negative samples must not loop forever
+  negSamples <- runMachine endless { limit: 5, samples: -1, seed: 1 }
+  equal "negative samples verdict" "failed" negSamples.verdict
+  holds ("expected not finished message:\n" <> negSamples.text) (contains (Pattern "not finished:") negSamples.text)
+
+  -- Zero and negative limits with non-positive samples
+  zeroLimit <- runMachine endless { limit: 0, samples: 0, seed: 1 }
+  equal "zero limit verdict" "failed" zeroLimit.verdict
+  holds ("expected not finished message:\n" <> zeroLimit.text) (contains (Pattern "not finished:") zeroLimit.text)
+
+  negLimit <- runMachine endless { limit: -5, samples: -3, seed: 1 }
+  equal "negative limit and samples verdict" "failed" negLimit.verdict
+  holds ("expected not finished message:\n" <> negLimit.text) (contains (Pattern "not finished:") negLimit.text)
+
+  -- Non-positive limit with positive samples still samples cleanly
+  negLimitSampled <- runMachine endless { limit: -5, samples: 3, seed: 1 }
+  equal "negative limit with samples verdict" "sampled" negLimitSampled.verdict
+  equal "negative limit with samples text" "0 states and 3 random runs" negLimitSampled.text
+
+  -- Violation on start state is still caught even with non-positive limit/samples
+  let
+    brokenStart = everyState { start: [ -1 ], actions: [ 1 ], step: (+) } [ always "non-negative" (_ >= 0) ]
+  brokenRes <- runMachine brokenStart { limit: -1, samples: -1, seed: 1 }
+  equal "broken start verdict" "failed" brokenRes.verdict
+  holds ("expected broken rule in:\n" <> brokenRes.text) (contains (Pattern "doesn't hold:") brokenRes.text)
+
+  -- Empty start states: universal rules check 0 states, canReach fails
+  let
+    emptyUniversal = everyState { start: [] :: Array Int, actions: [ 1 ], step: (+) } [ always "anything" (const false), eventually "anything" (const false) ]
+    emptyReach = everyState { start: [] :: Array Int, actions: [ 1 ], step: (+) } [ canReach "something" (const true) ]
+  emptyOk <- runMachine emptyUniversal { limit: 10, samples: 0, seed: 1 }
+  equal "empty start universal verdict" "checked" emptyOk.verdict
+  equal "empty start universal text" "0 states" emptyOk.text
+
+  emptyOkNeg <- runMachine emptyUniversal { limit: -1, samples: -1, seed: 1 }
+  equal "empty start negative settings verdict" "checked" emptyOkNeg.verdict
+  equal "empty start negative settings text" "0 states" emptyOkNeg.text
+
+  emptyFail <- runMachine emptyReach { limit: 10, samples: 0, seed: 1 }
+  equal "empty start canReach verdict" "failed" emptyFail.verdict
+  equal "empty start canReach text" "\"something\" is true in none of the 0 states" emptyFail.text
