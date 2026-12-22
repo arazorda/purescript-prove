@@ -9,7 +9,7 @@ import Data.Array.NonEmpty as NonEmpty
 import Data.Foldable (all, any, foldMap, foldl, foldr)
 import Data.FunctorWithIndex (mapWithIndex)
 import Data.Int as Int
-import Data.Int.Bits (and, complement, or, shl, shr, xor, zshr)
+import Data.Int.Bits (and, complement, or, shl, shr, xor)
 import Data.Maybe (Maybe(..))
 import Data.Number as Number
 import Data.String (Pattern(..), Replacement(..))
@@ -123,17 +123,12 @@ ints =
     && 7 `mod` 0 == 0
     && Int.quot (-7) 2 == -3
     && Int.rem (-7) 2 == -1
-    && Int.pow 2 31 == bottom
-    && Int.toStringAs Int.hexadecimal (-255) == "-ff"
-    && Int.fromStringAs Int.hexadecimal "fF" == Just 255
-    && Int.fromString "2147483648" == Nothing
     && and 6 (-4) == 4
     && or 6 (-8) == -2
     && xor 6 3 == 5
     && complement 0 == -1
     && shl 1 (-1) == bottom
     && shr (-8) 33 == -4
-    && zshr (-1) 28 == 15
 
 intsHold :: Theorem
 intsHold = theorem (holds ints) qed

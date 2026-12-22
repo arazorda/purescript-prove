@@ -1,63 +1,38 @@
 -- | What the checker knows about the compiled modules, and how to handle their types.
-module PursProve.Env
-  ( Env
-  , Loaded
-  , Sig
-  , classFields
-  , constructorOf
-  , dataDecl
-  , fn
-  , foralls
-  , globalType
-  , lookupIn
-  , lookupSig
-  , mkEnv
-  , normalType
-  , reachableModules
-  , rowVars
-  , splitArrows
-  , stripForalls
-  , substType
-  , superField
-  , typeGroup
-  , typeSpine
-  , typeVars
-  , unitType
-  ) where
+module PursProve.Env where
 
 import Prelude
 
 import Control.Alt ((<|>))
-import Data.Array (concatMap, elem, filter, length, nub, null, snoc, uncons, zip, (:))
+import Data.Array (concatMap, elem, filter, find, foldl, foldr, length, mapWithIndex, nub, null, snoc, zip, (:))
 import Data.Array as Array
-import Data.Foldable (foldl)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String (Pattern(..), stripPrefix, stripSuffix)
-import Data.Tuple (Tuple(..), snd)
+import Data.Tuple (Tuple(..))
 import PursProve.CoreFn (Group, Module, QName(..))
-import PursProve.Docs (ClassUse, DataDecl, Docs, InstanceDecl, Ty(..), instanceAt)
-import PursProve.Expr (globals)
+import PursProve.Docs (ClassUse, DataDecl, Docs, InstanceDecl, InstanceName(..), Ty(..))
 
 type Loaded = Map String { core :: Module, docs :: Docs }
 
 type Env =
   { modules :: Loaded
+  -- | What `lean/Models.lean` defines.
+  , models :: Set String
   , groups :: Map QName Group
   -- | Class members, with their class.
   , members :: Map QName QName
-  -- | Definitions the checker made itself, such as local functions it took out.
+  -- | The types of definitions the checker made itself, such as local functions it took out.
   , made :: Map QName Ty
   }
 
-type Sig = { type_ :: Ty, instance_ :: Maybe InstanceDecl }
-
-mkEnv :: Loaded -> Env
-mkEnv modules =
+mkEnv :: Set String -> Loaded -> Env
+mkEnv models modules =
   { modules
+  , models
   , groups: Map.fromFoldable do
       m <- entries
       group <- m.core.groups
@@ -66,8 +41,8 @@ mkEnv modules =
   , members: Map.fromFoldable do
       m <- entries
       Tuple class_ decl <- Map.toUnfoldable m.docs.classes
-      member <- decl.members
-      pure (Tuple (QName m.core.name member.name) (QName m.core.name class_))
+      Tuple name _ <- decl.members
+      pure (Tuple (QName m.core.name name) (QName m.core.name class_))
   , made: Map.empty
   }
   where
@@ -76,98 +51,105 @@ mkEnv modules =
 lookupIn :: forall a. (Docs -> Map String a) -> QName -> Env -> Maybe a
 lookupIn table (QName home name) env = Map.lookup home env.modules >>= \m -> Map.lookup name (table m.docs)
 
-lookupSig :: QName -> Env -> Maybe Sig
-lookupSig name env = made <|> value <|> instance_
+isModel :: QName -> Env -> Boolean
+isModel (QName home name) env = Set.member (home <> "." <> name) env.models
+
+-- | The type of a definition.
+typeOf :: QName -> Env -> Maybe Ty
+typeOf name env = Map.lookup name env.made
+  <|> (normalType env <$> lookupIn _.values name env)
+  <|> (instanceType <$> instanceDecl name env)
   where
-  made = { type_: _, instance_: Nothing } <$> Map.lookup name env.made
-  value = { type_: _, instance_: Nothing } <<< normalType env <$> lookupIn _.values name env
-  instance_ = findInstance <#> \i ->
-    let
-      -- Instances don't say `forall`.
-      t = Array.foldr TConstrained i.head i.deps
-    in
-      { type_: normalType env (foralls (typeVars t) t), instance_: Just i }
-  findInstance = lookupIn _.instances name env <|> do
+  -- Instances don't say `forall`.
+  instanceType i = let t = foldr TConstrained i.head i.deps in normalType env (foralls (typeVars t) t)
+
+instanceDecl :: QName -> Env -> Maybe InstanceDecl
+instanceDecl name@(QName home short) env = do
+  { docs } <- Map.lookup home env.modules
+  Map.lookup (Title short) docs.instances <|> do
     { binds } <- Map.lookup name env.groups
-    let QName home short = name
-    bound <- Array.find (\b -> b.name == short) binds
-    lookupIn _.instances (QName home (instanceAt bound.pos)) env
+    { pos } <- find (\b -> b.name == short) binds
+    Map.lookup (At pos.line pos.column) docs.instances
 
 dataDecl :: Env -> QName -> Maybe DataDecl
 dataDecl env name = lookupIn _.datas name env
 
--- | The type a constructor belongs to. A newtype is the same as what it holds,
--- | unless it holds itself.
-constructorOf :: Env -> QName -> Maybe { name :: QName, decl :: DataDecl, transparent :: Boolean }
-constructorOf env (QName home ctor) = do
-  m <- Map.lookup home env.modules
-  Tuple short decl <- Array.find (\(Tuple _ d) -> Array.any (\c -> c.name == ctor) d.ctors) (Map.toUnfoldable m.docs.datas)
-  let name = QName home short
-  pure { name, decl, transparent: decl.newtype_ && null (typeGroup env name) }
-
--- | The types that are defined in terms of each other with this one, or none if it
--- | doesn't refer to itself.
-typeGroup :: Env -> QName -> Array QName
-typeGroup env name = filter (\n -> Set.member name (reach n)) (Array.fromFoldable (reach name))
+-- | A newtype is the same as what it holds, unless it holds itself.
+isTransparent :: Env -> QName -> Boolean
+isTransparent env name = maybe false _.newtype_ (dataDecl env name) && not (Set.member name (reach name))
   where
-  reach from = go Set.empty (needs from)
-  go seen todo = case uncons todo of
-    Nothing -> seen
-    Just { head, tail }
-      | Set.member head seen -> go seen tail
-      | otherwise -> go (Set.insert head seen) (needs head <> tail)
-  needs n = maybe [] (concatMap (concatMap (typeNames <<< normalType env) <<< _.args) <<< _.ctors) (dataDecl env n)
+  reach n = closure (typesInside env) (typesInside env n)
+
+-- | The types that are defined in terms of each other with this one, and itself.
+typeGroup :: Env -> QName -> Array QName
+typeGroup env name = Array.fromFoldable (Set.filter (\n -> n == name || Set.member name (reach n)) (Set.insert name (reach name)))
+  where
+  reach n = closure (typesInside env) (typesInside env n)
+
+typesInside :: Env -> QName -> Set QName
+typesInside env name = Set.fromFoldable (concatMap (concatMap (typeNames <<< normalType env) <<< _.args) (maybe [] _.ctors (dataDecl env name)))
+
+-- | Everything these lead to, and themselves.
+closure :: forall a. Ord a => (a -> Set a) -> Set a -> Set a
+closure next = go Set.empty
+  where
+  go seen new
+    | Set.isEmpty new = seen
+    | otherwise = let seen' = Set.union seen new in go seen' (Set.difference (Set.unions (map next (Array.fromFoldable new))) seen')
 
 typeNames :: Ty -> Array QName
-typeNames = nub <<< go
-  where
-  go = case _ of
-    TCon n -> [ n ]
-    TApp f a -> go f <> go a
-    TForAll _ t -> go t
-    TConstrained c t -> c.class_ : concatMap go c.args <> go t
-    TRowCons _ t r -> go t <> go r
-    _ -> []
+typeNames = case _ of
+  TCon n -> [ n ]
+  TApp f a -> typeNames f <> typeNames a
+  TForAll _ t -> typeNames t
+  TRowCons _ t r -> typeNames t <> typeNames r
+  _ -> []
 
 -- | A class's dictionary, field by field: its superclasses, then its members.
-classFields :: Env -> QName -> Maybe { params :: Array String, fields :: Array (Tuple String Ty) }
+classFields :: Env -> QName -> Maybe { params :: Array String, kind :: Maybe Ty, fields :: Array (Tuple String Ty) }
 classFields env name = lookupIn _.classes name env <#> \decl ->
   { params: decl.params
-  , fields: Array.mapWithIndex (\i s -> Tuple (superField i s) (fn unitType (dictionary s))) decl.supers
-      <> map (\m -> Tuple m.name (normalType env m.type_)) decl.members
+  , kind: decl.kind
+  , fields: mapWithIndex (\i s@{ class_: QName _ short } -> Tuple (short <> show i) (normalType env (fn unitType (dictionary s)))) decl.supers
+      <> map (map (normalType env)) decl.members
   }
-
-superField :: Int -> ClassUse -> String
-superField i { class_: QName _ name } = name <> show i
 
 -- Types
 
 unitType :: Ty
 unitType = TCon (QName "Data.Unit" "Unit")
 
+prim :: String -> Ty
+prim = TCon <<< QName "Prim"
+
 fn :: Ty -> Ty -> Ty
-fn a b = TApp (TApp (TCon (QName "Prim" "Function")) a) b
+fn a b = TApp (TApp (prim "Function") a) b
+
+applyType :: QName -> Array Ty -> Ty
+applyType name = foldl TApp (TCon name)
+
+record :: Array (Tuple String Ty) -> Ty -> Ty
+record fields rest = TApp (prim "Record") (foldr (\(Tuple l t) -> TRowCons l t) rest fields)
 
 dictionary :: ClassUse -> Ty
-dictionary c = foldl TApp (TCon c.class_) c.args
+dictionary c = applyType c.class_ c.args
 
 foralls :: Array String -> Ty -> Ty
-foralls vars t = Array.foldr TForAll t vars
+foralls vars t = foldr TForAll t vars
 
-stripForalls :: Ty -> { vars :: Array String, body :: Ty }
-stripForalls = go []
+splitForalls :: Ty -> { vars :: Array String, body :: Ty }
+splitForalls = go []
   where
   go vars = case _ of
     TForAll v t -> go (snoc vars v) t
     body -> { vars, body }
 
-splitArrows :: Ty -> { vars :: Array String, args :: Array Ty, result :: Ty }
-splitArrows t = go [] outer.body
+splitArrows :: Ty -> { args :: Array Ty, result :: Ty }
+splitArrows = go []
   where
-  outer = stripForalls t
   go args = case _ of
     TApp (TApp (TCon (QName "Prim" "Function")) a) b -> go (snoc args a) b
-    result -> { vars: outer.vars, args, result }
+    result -> { args, result }
 
 typeSpine :: Ty -> { head :: Ty, args :: Array Ty }
 typeSpine = go []
@@ -185,10 +167,9 @@ substType env
       TForAll v t ->
         let
           inner = Map.delete v env
-          taken = concatMap typeVars (Array.fromFoldable (Map.values inner))
-          v' = unused taken v
+          v' = unused (concatMap typeVars (Array.fromFoldable (Map.values inner))) v
         in
-          TForAll v' (substType (if v' == v then inner else Map.insert v (TVar v') inner) t)
+          TForAll v' (substType (Map.insert v (TVar v') inner) t)
       TConstrained c t -> TConstrained c { args = map (substType env) c.args } (substType env t)
       TRowCons l t r -> TRowCons l (substType env t) (substType env r)
       t -> t
@@ -207,18 +188,13 @@ typeVars = nub <<< case _ of
 
 -- | The variables that stand for the rest of a record. Expects a normal type.
 rowVars :: Ty -> Array String
-rowVars = nub <<< go
-  where
-  go = case _ of
-    TApp (TCon (QName "Prim" "Record")) row -> tail row
-    TApp f a -> go f <> go a
-    TForAll v t -> filter (_ /= v) (go t)
-    TRowCons l t r -> tail (TRowCons l t r)
-    _ -> []
-  tail = case _ of
-    TRowCons _ t r -> go t <> tail r
-    TVar v -> [ v ]
-    _ -> []
+rowVars = nub <<< case _ of
+  TApp (TCon (QName "Prim" "Record")) (TVar v) -> [ v ]
+  TApp f a -> rowVars f <> rowVars a
+  TForAll v t -> filter (_ /= v) (rowVars t)
+  TRowCons _ t (TVar v) -> snoc (rowVars t) v
+  TRowCons _ t r -> rowVars t <> rowVars r
+  _ -> []
 
 -- | One way to write each type: no synonyms, constraints as arguments, and every
 -- | `forall` as far left as it goes.
@@ -233,21 +209,17 @@ normalType env = go
       { head: TCon (QName "Prim" "Function"), args: [ a, b ] } -> arrow (go a) (go b)
       { head: TCon name, args }
         | Just expanded <- expand name args -> go expanded
-        | otherwise -> foldl TApp (TCon name) (map go args)
+        | otherwise -> applyType name (map go args)
       { head, args: [] } -> head
       { head, args } -> foldl TApp (go head) (map go args)
 
   arrow a b = case b of
-    TForAll v inner ->
-      let
-        v' = unused (typeVars a) v
-      in
-        TForAll v' (arrow a (if v' == v then inner else substType (Map.singleton v (TVar v')) inner))
+    TForAll v inner -> let v' = unused (typeVars a) v in TForAll v' (arrow a (substType (Map.singleton v (TVar v')) inner))
     _ -> fn a b
 
   expand name args = operator <|> synonym <|> uncurried name args
     where
-    operator = (\target -> foldl TApp (TCon target) args) <$> lookupIn _.operators name env
+    operator = (\target -> applyType target args) <$> lookupIn _.operators name env
     synonym = do
       s <- lookupIn _.synonyms name env
       let n = length s.params
@@ -260,58 +232,31 @@ normalType env = go
     "Effect.Uncurried" | isJust (stripPrefix (Pattern "EffectFn") name) -> curried (TApp (TCon (QName "Effect" "Effect"))) args
     _ -> Nothing
   curried result args = Array.unsnoc args <#> \{ init, last } ->
-    Array.foldr fn (result last) (if null init then [ unitType ] else init)
+    foldr fn (result last) (if null init then [ unitType ] else init)
 
 -- | The type of anything a module can refer to.
 globalType :: Env -> QName -> Maybe Ty
-globalType env name@(QName home short) = case home, short of
-  "Prim", "undefined" -> Just unitType
-  _, _ -> (_.type_ <$> lookupSig name env) <|> member <|> dict <|> ctor
+globalType env name@(QName home short) = typeOf name env <|> member <|> dict <|> ctor
   where
   member = do
     class_ <- Map.lookup name env.members
     { params, fields } <- classFields env class_
-    Tuple _ t <- Array.find (\(Tuple l _) -> l == short) fields
-    pure (normalType env (foralls params (fn (applyTo class_ params) t)))
+    Tuple _ t <- find (\(Tuple l _) -> l == short) fields
+    pure (normalType env (foralls params (fn (applied class_ params) t)))
   dict = do
     class_ <- QName home <$> stripSuffix (Pattern "$Dict") short
     { params, fields } <- classFields env class_
-    let record = TApp (TCon (QName "Prim" "Record")) (Array.foldr (\(Tuple l t) -> TRowCons l t) TRowEmpty fields)
-    pure (foralls params (fn record (applyTo class_ params)))
+    pure (foralls params (fn (record fields TRowEmpty) (applied class_ params)))
   ctor = do
-    c <- constructorOf env name
-    { args } <- Array.find (\x -> x.name == short) c.decl.ctors
-    pure (normalType env (foralls c.decl.params (Array.foldr fn (applyTo c.name c.decl.params) args)))
-  applyTo n params = foldl TApp (TCon n) (map TVar params)
+    type_ <- constructed name env
+    { params, ctors } <- dataDecl env type_
+    { args } <- find (\c -> c.name == short) ctors
+    pure (normalType env (foralls params (foldr fn (applied type_ params) args)))
+  applied n params = applyType n (map TVar params)
 
--- | The modules that hold the code and the types these definitions depend on.
-reachableModules :: Env -> Array QName -> Set String
-reachableModules env = go Set.empty <<< map Value
-  where
-  go seen todo = case uncons todo of
-    Nothing -> Set.map home seen
-    Just { head, tail }
-      | Set.member head seen -> go seen tail
-      | otherwise -> go (Set.insert head seen) (next head <> tail)
-
-  home = case _ of
-    Value (QName m _) -> m
-    Type_ (QName m _) -> m
-
-  next = case _ of
-    Value name ->
-      -- Definitions that depend on each other are translated together.
-      concatMap (map Value <<< globals <<< _.expr) (maybe [] _.binds (Map.lookup name env.groups))
-        <> typesOf (globalType env name)
-        <> map Type_ (Array.fromFoldable (Map.lookup name env.members))
-    Type_ name ->
-      concatMap (typesOf <<< Just) (maybe [] (concatMap _.args <<< _.ctors) (dataDecl env name))
-        <> concatMap (typesOf <<< Just) (maybe [] (map snd <<< _.fields) (classFields env name))
-        <> typesOf (_.body <$> lookupIn _.synonyms name env)
-
-  typesOf = maybe [] (map Type_ <<< typeNames)
-
-data Reached = Value QName | Type_ QName
-
-derive instance Eq Reached
-derive instance Ord Reached
+-- | The type a constructor belongs to.
+constructed :: QName -> Env -> Maybe QName
+constructed (QName home ctor) env = do
+  { docs } <- Map.lookup home env.modules
+  Tuple name _ <- find (\(Tuple _ d) -> elem ctor (map _.name d.ctors)) (Map.toUnfoldable docs.datas :: Array _)
+  pure (QName home name)

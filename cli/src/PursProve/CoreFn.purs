@@ -1,33 +1,21 @@
--- | The parts of the compiler's CoreFn output that the checker reads.
-module PursProve.CoreFn
-  ( Alt
-  , Bind
-  , Binder(..)
-  , Body(..)
-  , Expr(..)
-  , Group
-  , Literal(..)
-  , Module
-  , Pos
-  , QName(..)
-  , decodeModule
-  , decodeSpan
-  , exprPos
-  , noPos
-  , showQName
-  ) where
+-- | The compiler's CoreFn output, and ways to take its expressions apart.
+module PursProve.CoreFn where
 
 import Prelude
 
-import Data.Argonaut.Core (Json, isNull, toString)
-import Data.Argonaut.Decode (JsonDecodeError(..), decodeJson, (.:), (.:?))
-import Data.Either (Either(..))
+import Data.Argonaut.Core (Json)
+import Data.Argonaut.Decode (class DecodeJson, JsonDecodeError(..), decodeJson, (.:), (.:?))
+import Data.Array (any, concatMap, elem, filter, foldl, foldr, nub, uncons, (:))
+import Data.Const (Const(..))
+import Data.Either (Either(..), hush)
+import Data.Identity (Identity(..))
 import Data.Maybe (Maybe(..), maybe)
+import Data.Newtype (un)
 import Data.Number.Format (fixed, toStringWith)
-import Data.Number.Format (toString) as Number
-import Data.String (joinWith)
+import Data.String (Pattern(..), contains, joinWith)
+import Data.String.CodeUnits (toChar)
 import Data.Traversable (traverse)
-import Data.Tuple (Tuple(..))
+import Data.Tuple (Tuple(..), snd)
 import Foreign.Object (Object)
 
 -- | A module name and a name defined in it.
@@ -37,22 +25,20 @@ derive instance Eq QName
 derive instance Ord QName
 
 showQName :: QName -> String
-showQName (QName m n) = m <> "." <> n
+showQName (QName home name) = home <> "." <> name
 
 type Pos = { line :: Int, column :: Int }
 
-noPos :: Pos
-noPos = { line: 0, column: 0 }
-
 data Literal a
   = IntLit String
-  | NumberLit String
+  | NumberLit Number
   | BoolLit Boolean
   | StringLit String
-  | CharLit String
+  | CharLit Char
   | ArrayLit (Array a)
   | RecordLit (Array (Tuple String a))
-  | OtherLit String
+  -- | Text that isn't valid Unicode.
+  | BrokenLit
 
 derive instance Eq a => Eq (Literal a)
 
@@ -61,35 +47,32 @@ data Binder
   | VarBinder String
   | NamedBinder String Binder
   | LitBinder (Literal Binder)
-  | CtorBinder QName String (Array Binder)
+  -- | Constructor and type.
+  | CtorBinder QName QName (Array Binder)
 
 derive instance Eq Binder
 
 data Expr
-  = Local Pos String
+  = Local String
+  -- | Proofs end in these, so they have the positions that errors are shown at.
   | Global Pos QName
-  | Lit Pos (Literal Expr)
-  -- | The flag marks applications the compiler added to pass type class instances.
-  | App Pos Boolean Expr Expr
-  | Abs Pos String Expr
-  | Let Pos (Array Group) Expr
-  | Case Pos (Array Expr) (Array Alt)
-  | Accessor Pos String Expr
-  | Update Pos Expr (Array (Tuple String Expr))
-  -- | Type name and constructor name.
-  | Constructor Pos String String
+  | Lit (Literal Expr)
+  | App Expr Expr
+  | Abs String Expr
+  | Let Group Expr
+  | Case (Array Expr) (Array Alt)
+  | Accessor String Expr
+  | Update Expr (Array (Tuple String Expr))
+  -- | What the compiler puts where a constructor is defined.
+  | Constructor
 
 derive instance Eq Expr
 
-type Alt = { binders :: Array Binder, body :: Body }
+-- | The first body whose guard holds is taken, or else the next alternative.
+type Alt = { binders :: Array Binder, bodies :: Array { guard :: Maybe Expr, expr :: Expr } }
 
-data Body
-  = Plain Expr
-  | Guarded (Array { guard :: Expr, expr :: Expr })
-
-derive instance Eq Body
-
-type Bind = { name :: String, pos :: Pos, expr :: Expr }
+-- | A dictionary is one that the compiler made to share it.
+type Bind = { name :: String, pos :: Pos, dictionary :: Boolean, expr :: Expr }
 
 type Group = { recursive :: Boolean, binds :: Array Bind }
 
@@ -101,165 +84,222 @@ type Module =
   , groups :: Array Group
   }
 
-exprPos :: Expr -> Pos
-exprPos = case _ of
-  Local p _ -> p
-  Global p _ -> p
-  Lit p _ -> p
-  App p _ _ _ -> p
-  Abs p _ _ -> p
-  Let p _ _ -> p
-  Case p _ _ -> p
-  Accessor p _ _ -> p
-  Update p _ _ -> p
-  Constructor p _ _ -> p
+-- Decoding
 
-type Decode a = Json -> Either JsonDecodeError a
-
-decodeModule :: Decode Module
+decodeModule :: Json -> Either JsonDecodeError Module
 decodeModule json = do
   o <- decodeJson json
-  name <- moduleName =<< o .: "moduleName"
-  path <- o .: "modulePath"
-  importObjects <- o .: "imports"
-  imports <- traverse (\(i :: Object Json) -> moduleName =<< i .: "moduleName") importObjects
-  foreigns <- o .: "foreign"
-  groups <- traverse decodeGroup =<< o .: "decls"
-  pure { name, path, imports, foreigns, groups }
-
-moduleName :: Decode String
-moduleName json = joinWith "." <$> decodeJson json
-
-decodeQName :: Decode QName
-decodeQName json = do
-  o <- decodeJson json
-  QName <$> (moduleName =<< o .: "moduleName") <*> o .: "identifier"
+  imports :: Array { moduleName :: Array String } <- o .: "imports"
+  { name: _, path: _, imports: map (joinWith "." <<< _.moduleName) imports, foreigns: _, groups: _ }
+    <$> (joinWith "." <$> o .: "moduleName")
+    <*> o .: "modulePath"
+    <*> o .: "foreign"
+    <*> (traverse decodeGroup =<< o .: "decls")
 
 decodePos :: Object Json -> Either JsonDecodeError Pos
-decodePos o = decodeSpan =<< o .: "annotation"
+decodePos o = do
+  span :: { start :: Tuple Int Int } <- o .: "sourceSpan"
+  let Tuple line column = span.start
+  pure { line, column }
 
-decodeSpan :: Object Json -> Either JsonDecodeError Pos
-decodeSpan o = do
-  span <- o .: "sourceSpan"
-  start <- span .: "start"
-  pure case start of
-    [ line, column ] -> { line, column }
-    _ -> noPos
+decodeGroup :: Object Json -> Either JsonDecodeError Group
+decodeGroup o = o .: "bindType" >>= case _ of
+  "Rec" -> { recursive: true, binds: _ } <$> (traverse decodeBind =<< o .: "binds")
+  _ -> { recursive: false, binds: _ } <<< pure <$> decodeBind o
 
-metaType :: Object Json -> Either JsonDecodeError (Maybe String)
-metaType o = do
-  ann <- o .: "annotation"
-  meta <- ann .: "meta"
-  if isNull meta then pure Nothing
-  else do
-    m <- decodeJson meta
-    m .:? "metaType"
+decodeBind :: Object Json -> Either JsonDecodeError Bind
+decodeBind o = do
+  expr <- o .: "expression"
+  meta :: Maybe { metaType :: String } <- (_ .: "meta") =<< (_ .: "annotation") =<< o .: "expression"
+  { name: _, pos: _, dictionary: map _.metaType meta == Just "IsSyntheticApp", expr } <$> o .: "identifier" <*> (decodePos =<< o .: "annotation")
 
-decodeGroup :: Decode Group
-decodeGroup json = do
-  o <- decodeJson json
-  kind <- o .: "bindType"
-  case kind of
-    "NonRec" -> do
-      one <- decodeBind json
-      pure { recursive: false, binds: [ one ] }
-    "Rec" -> do
-      binds <- traverse decodeBind =<< o .: "binds"
-      pure { recursive: true, binds }
-    _ -> Left (TypeMismatch ("bindType " <> kind))
+type JsonName = { moduleName :: Array String, identifier :: String }
 
-decodeBind :: Decode Bind
-decodeBind json = do
-  o <- decodeJson json
-  name <- o .: "identifier"
-  pos <- decodePos o
-  expr <- decodeExpr =<< o .: "expression"
-  pure { name, pos, expr }
+fromJsonName :: JsonName -> QName
+fromJsonName { moduleName, identifier } = QName (joinWith "." moduleName) identifier
 
-decodeLiteral :: forall a. Decode a -> Decode (Literal a)
-decodeLiteral item json = do
-  o <- decodeJson json
-  kind <- o .: "literalType"
-  value <- o .: "value"
-  case kind of
-    -- A Number, because the smallest Int is written as the negation of 2147483648.
-    "IntLiteral" -> IntLit <<< toStringWith (fixed 0) <$> decodeJson value
-    "BooleanLiteral" -> BoolLit <$> decodeJson value
-    "CharLiteral" -> pure (maybe (OtherLit "a Char that isn't valid Unicode") CharLit (toString value))
-    "StringLiteral" -> pure (maybe (OtherLit "a String that isn't valid Unicode") StringLit (toString value))
-    "ArrayLiteral" -> ArrayLit <$> (traverse item =<< decodeJson value)
-    "ObjectLiteral" -> RecordLit <$> (traverse (decodeField item) =<< decodeJson value)
-    "NumberLiteral" -> NumberLit <<< Number.toString <$> decodeJson value
-    _ -> pure (OtherLit kind)
+instance DecodeJson a => DecodeJson (Literal a) where
+  decodeJson json = do
+    o <- decodeJson json
+    kind <- o .: "literalType"
+    case kind of
+      -- A Number, because the smallest Int is written as the negation of 2147483648.
+      "IntLiteral" -> IntLit <<< toStringWith (fixed 0) <$> o .: "value"
+      "NumberLiteral" -> NumberLit <$> o .: "value"
+      "BooleanLiteral" -> BoolLit <$> o .: "value"
+      "StringLiteral" -> Right (maybe BrokenLit StringLit (hush (o .: "value")))
+      "CharLiteral" -> Right (maybe BrokenLit CharLit (toChar =<< hush (o .: "value")))
+      "ArrayLiteral" -> ArrayLit <$> o .: "value"
+      _ -> RecordLit <$> o .: "value"
 
-decodeField :: forall a. Decode a -> Decode (Tuple String a)
-decodeField item json = do
-  Tuple label value <- decodeJson json
-  Tuple label <$> item value
+instance DecodeJson Binder where
+  decodeJson json = do
+    o <- decodeJson json
+    kind <- o .: "binderType"
+    case kind of
+      "NullBinder" -> pure NullBinder
+      "VarBinder" -> VarBinder <$> o .: "identifier"
+      "NamedBinder" -> NamedBinder <$> o .: "identifier" <*> o .: "binder"
+      "LiteralBinder" -> LitBinder <$> o .: "literal"
+      _ -> CtorBinder <$> (fromJsonName <$> o .: "constructorName") <*> (fromJsonName <$> o .: "typeName") <*> o .: "binders"
 
-decodeBinder :: Decode Binder
-decodeBinder json = do
-  o <- decodeJson json
-  kind <- o .: "binderType"
-  case kind of
-    "NullBinder" -> pure NullBinder
-    "VarBinder" -> VarBinder <$> o .: "identifier"
-    "NamedBinder" -> NamedBinder <$> o .: "identifier" <*> (decodeBinder =<< o .: "binder")
-    "LiteralBinder" -> LitBinder <$> (decodeLiteral decodeBinder =<< o .: "literal")
-    "ConstructorBinder" -> do
-      QName _ typeName <- decodeQName =<< o .: "typeName"
-      ctor <- decodeQName =<< o .: "constructorName"
-      args <- traverse decodeBinder =<< o .: "binders"
-      pure (CtorBinder ctor typeName args)
-    _ -> Left (TypeMismatch ("binderType " <> kind))
+instance DecodeJson Expr where
+  decodeJson json = do
+    o <- decodeJson json
+    kind <- o .: "type"
+    case kind of
+      "Var" -> do
+        value <- o .: "value"
+        name <- value .: "identifier"
+        home <- value .:? "moduleName"
+        pos <- decodePos =<< o .: "annotation"
+        pure (maybe (Local name) (\m -> Global pos (QName (joinWith "." m) name)) home)
+      "Literal" -> Lit <$> o .: "value"
+      "App" -> App <$> o .: "abstraction" <*> o .: "argument"
+      "Abs" -> Abs <$> o .: "argument" <*> o .: "body"
+      "Let" -> flip (foldr Let) <$> (traverse decodeGroup =<< o .: "binds") <*> o .: "expression"
+      "Case" -> Case <$> o .: "caseExpressions" <*> (traverse alternative =<< o .: "caseAlternatives")
+      "Accessor" -> Accessor <$> o .: "fieldName" <*> o .: "expression"
+      "ObjectUpdate" -> Update <$> o .: "expression" <*> o .: "updates"
+      "Constructor" -> pure Constructor
+      _ -> Left (TypeMismatch ("expression type " <> kind))
+    where
+    alternative o = do
+      guarded <- o .: "isGuarded"
+      { binders: _, bodies: _ } <$> o .: "binders" <*>
+        if guarded then map body <$> o .: "expressions" else pure <<< { guard: Nothing, expr: _ } <$> o .: "expression"
+    body :: { guard :: Expr, expression :: Expr } -> { guard :: Maybe Expr, expr :: Expr }
+    body { guard, expression } = { guard: if isTrue guard then Nothing else Just guard, expr: expression }
+    isTrue = case _ of
+      Lit (BoolLit true) -> true
+      Global _ (QName "Data.Boolean" "otherwise") -> true
+      _ -> false
 
-decodeExpr :: Decode Expr
-decodeExpr json = do
-  o <- decodeJson json
-  pos <- decodePos o
-  kind <- o .: "type"
-  case kind of
-    "Var" -> do
-      value <- o .: "value"
-      ident <- value .: "identifier"
-      home <- value .:? "moduleName"
-      case home of
-        Nothing -> pure (Local pos ident)
-        Just m -> do
-          name <- moduleName m
-          pure (Global pos (QName name ident))
-    "Literal" -> Lit pos <$> (decodeLiteral decodeExpr =<< o .: "value")
-    "App" -> do
-      meta <- metaType o
-      f <- decodeExpr =<< o .: "abstraction"
-      a <- decodeExpr =<< o .: "argument"
-      pure (App pos (meta == Just "IsSyntheticApp") f a)
-    "Abs" -> Abs pos <$> o .: "argument" <*> (decodeExpr =<< o .: "body")
-    "Let" -> do
-      groups <- traverse decodeGroup =<< o .: "binds"
-      Let pos groups <$> (decodeExpr =<< o .: "expression")
-    "Case" -> do
-      scrutinees <- traverse decodeExpr =<< o .: "caseExpressions"
-      Case pos scrutinees <$> (traverse decodeAlt =<< o .: "caseAlternatives")
-    "Accessor" -> Accessor pos <$> o .: "fieldName" <*> (decodeExpr =<< o .: "expression")
-    "ObjectUpdate" -> do
-      e <- decodeExpr =<< o .: "expression"
-      Update pos e <$> (traverse (decodeField decodeExpr) =<< o .: "updates")
-    "Constructor" -> Constructor pos <$> o .: "typeName" <*> o .: "constructorName"
-    _ -> Left (TypeMismatch ("expression type " <> kind))
+-- Expressions. The compiler gives every local its own name, so nothing here looks out
+-- for two that are the same.
 
-decodeAlt :: Decode Alt
-decodeAlt json = do
-  o <- decodeJson json
-  binders <- traverse decodeBinder =<< o .: "binders"
-  guarded <- o .: "isGuarded"
-  body <-
-    if guarded then Guarded <$> (traverse decodeGuard =<< o .: "expressions")
-    else Plain <$> (decodeExpr =<< o .: "expression")
-  pure { binders, body }
+-- | What `Global` needs when there is no such place.
+noPos :: Pos
+noPos = { line: 0, column: 0 }
+
+global :: String -> String -> Expr
+global home name = Global noPos (QName home name)
+
+spine :: Expr -> { head :: Expr, args :: Array Expr }
+spine = go []
   where
-  decodeGuard g = do
-    o <- decodeJson g
-    guard <- decodeExpr =<< o .: "guard"
-    expr <- decodeExpr =<< o .: "expression"
-    pure { guard, expr }
+  go args = case _ of
+    App f a -> go (a : args) f
+    head -> { head, args }
+
+apply' :: Expr -> Array Expr -> Expr
+apply' = foldl App
+
+abstract :: Array String -> Expr -> Expr
+abstract names body = foldr Abs body names
+
+-- | Where the first name in an expression is.
+exprPos :: Expr -> Pos
+exprPos e = case (spine e).head of
+  Global pos _ -> pos
+  _ -> noPos
+
+traverseParts :: forall f. Applicative f => (Expr -> f Expr) -> Expr -> f Expr
+traverseParts go = case _ of
+  Lit (ArrayLit xs) -> Lit <<< ArrayLit <$> traverse go xs
+  Lit (RecordLit fields) -> Lit <<< RecordLit <$> traverse (traverse go) fields
+  App f a -> App <$> go f <*> go a
+  Abs x b -> Abs x <$> go b
+  Let group b -> (\binds -> Let group { binds = binds }) <$> traverse (\i -> i { expr = _ } <$> go i.expr) group.binds <*> go b
+  Case ss alts -> Case <$> traverse go ss <*> traverse (\alt -> alt { bodies = _ } <$> traverse body alt.bodies) alts
+  Accessor l e -> Accessor l <$> go e
+  Update e fields -> Update <$> go e <*> traverse (traverse go) fields
+  e -> pure e
+  where
+  body { guard, expr } = { guard: _, expr: _ } <$> traverse go guard <*> go expr
+
+parts :: Expr -> Array Expr
+parts = un Const <<< traverseParts (Const <<< pure)
+
+-- | An expression and everything in it.
+everything :: Expr -> Array Expr
+everything e = e : concatMap everything (parts e)
+
+-- | Rewrites an expression, after everything in it.
+rewrite :: (Expr -> Expr) -> Expr -> Expr
+rewrite f e = f (un Identity (traverseParts (Identity <<< rewrite f) e))
+
+substitute :: String -> Expr -> Expr -> Expr
+substitute name e = rewrite case _ of
+  Local x | x == name -> e
+  other -> other
+
+-- | The binders in a binder, and the binder.
+binders :: Binder -> Array Binder
+binders b = b : concatMap binders case b of
+  NamedBinder _ inner -> [ inner ]
+  CtorBinder _ _ inner -> inner
+  LitBinder (ArrayLit inner) -> inner
+  LitBinder (RecordLit inner) -> map snd inner
+  _ -> []
+
+patternVars :: Binder -> Array String
+patternVars = concatMap name <<< binders
+  where
+  name = case _ of
+    VarBinder x -> [ x ]
+    NamedBinder x _ -> [ x ]
+    _ -> []
+
+-- | Every definition an expression refers to, including the constructors it matches on.
+globals :: Expr -> Array QName
+globals = nub <<< concatMap go <<< everything
+  where
+  go = case _ of
+    Global _ name -> [ name ]
+    Case _ alts -> concatMap ctor (concatMap binders (concatMap _.binders alts))
+    _ -> []
+  ctor = case _ of
+    CtorBinder name _ _ -> [ name ]
+    _ -> []
+
+-- | The locals an expression takes from around it.
+freeLocals :: Expr -> Array String
+freeLocals e = filter (\x -> not (elem x (concatMap bound inside))) (nub (concatMap local inside))
+  where
+  inside = everything e
+  local = case _ of
+    Local x -> [ x ]
+    _ -> []
+  bound = case _ of
+    Abs x _ -> [ x ]
+    Let group _ -> map _.name group.binds
+    Case _ alts -> concatMap patternVars (concatMap _.binders alts)
+    _ -> []
+
+-- | Passes arguments to a function, by putting them in its body. The names inside the
+-- | function get more quotes than any in the arguments, to keep them apart.
+beta :: Expr -> Array Expr -> Expr
+beta function args = go (rename function) args
+  where
+  go f given = case f, uncons given of
+    Abs x body, Just { head, tail } -> go (substitute x head body) tail
+    _, _ -> apply' f given
+  taken = concatMap everything args # concatMap case _ of
+    Local x -> [ x ]
+    _ -> []
+  new x = x <> quotes "'"
+  quotes q = if any (contains (Pattern q)) taken then quotes (q <> "'") else q
+  rename = rewrite case _ of
+    Local x -> Local (new x)
+    Abs x b -> Abs (new x) b
+    Let group b -> Let group { binds = map (\i -> i { name = new i.name }) group.binds } b
+    Case ss alts -> Case ss (map (\alt -> alt { binders = map binder alt.binders }) alts)
+    e -> e
+  binder = case _ of
+    VarBinder x -> VarBinder (new x)
+    NamedBinder x b -> NamedBinder (new x) (binder b)
+    CtorBinder ctor type_ bs -> CtorBinder ctor type_ (map binder bs)
+    LitBinder (ArrayLit bs) -> LitBinder (ArrayLit (map binder bs))
+    LitBinder (RecordLit fields) -> LitBinder (RecordLit (map (map binder) fields))
+    b -> b

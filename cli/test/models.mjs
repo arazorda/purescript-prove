@@ -1,92 +1,153 @@
-// Compares the checker's models of JavaScript with that JavaScript, on random inputs.
-// Prints a line for each difference. Takes a seed.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+// Compares what `lean/Models.lean` says about PureScript's libraries with the libraries.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { generator } from "../../explore/common.mjs";
 
-const packages = readdirSync(".spago/p");
-const load = (name, path) =>
-  import(new URL(`../../.spago/p/${packages.find((p) => p.startsWith(`${name}-`) && /^\d/.test(p.slice(name.length + 1)))}/src/${path}.js`, import.meta.url));
-const [C, U, Cp, A, Sh, I, B, N] = await Promise.all([
-  load("strings", "Data/String/Common"),
-  load("strings", "Data/String/CodeUnits"),
-  load("strings", "Data/String/CodePoints"),
-  load("arrays", "Data/Array"),
-  load("prelude", "Data/Show"),
-  load("integers", "Data/Int"),
-  load("integers", "Data/Int/Bits"),
-  load("numbers", "Data/Number"),
-]);
+const load = async (name) => ({ ...(await import(`../../output/${name}/foreign.js`).catch(() => ({}))), ...(await import(`../../output/${name}/index.js`)) });
+const { Just, Nothing } = await load("Data.Maybe");
+const { LT, EQ, GT } = await load("Data.Ordering");
+const { Cons, Nil, functorList, foldableList } = await load("Data.List.Types");
+const inside = { "Data.List.Types.listMap": functorList.map, "Data.List.Types.foldableList.foldr": foldableList.foldr };
 
-let seed=Number(process.argv[2] ?? 1); const r=n=>{seed=(seed*1103515245+12345)%2147483648;return Math.floor(seed/65536)%n};
-const models=readFileSync("cli/src/PursProve/Models.purs", "utf8").split('"""')[1];
-const start=models.indexOf("def «PS-».model.arrayMergeInto");
-const pre=models.slice(start);
-const extra=[...models.slice(0,start).matchAll(/^def «PS-»\.model\.(arrayIndex|arraySlice|arrayInsertAt|arrayDeleteAt|arrayRange|showInt)[\s\S]*?(?=^(def|theorem|--|opaque|abbrev))/gm)].map(m=>m[0]).join("");
-const strs=["a","b","ab","aa",",","😀","\ud83d","\ude00"," ","\n","\x01","1","\"","\\","-","+","f","9","\u3000","'","\x7f"];
-const str=(m=6)=>Array.from({length:r(m)},()=>strs[r(strs.length)]).join("");
-const pat=()=>Array.from({length:r(3)},()=>strs[r(4)]).join("");
-const int=()=>[r(8)-4,r(100)-50,(r(65536)*65536+r(65536))|0,2147483647,-2147483648,0,-1][r(7)];
-const arr=()=>Array.from({length:r(9)},()=>r(6));
-const L=s=>"(["+Array.from({length:s.length},(_,i)=>s.charCodeAt(i)).join(",")+"] : List UInt16)", LA=a=>"(["+a.join(",")+"] : List Int)", n=x=>`(${x} : Int32)`;
-const jS=s=>"["+Array.from({length:s.length},(_,i)=>s.charCodeAt(i)).join(", ")+"]", jA=a=>"["+a.join(", ")+"]";
-const just=x=>x, no=null; const mI=x=>x===null?"none":`(some ${x})`;
-const jn="(M := Option) (fun x => some x) none";
-const cases=[];const add=(l,j)=>cases.push([l,j]);
-const M="«PS-».model.";
-for(let k=0;k<60;k++){const s=str(),p=pat(),q=str(3),i=r(12)-3,j=r(12)-4;
- add(`${M}stringIndexOf ${jn} ${L(p)} ${L(s)}`,mI(U._indexOf(just)(no)(p)(s)));
- add(`${M}stringIndexOfFrom ${jn} ${L(p)} ${n(i)} ${L(s)}`,mI(U._indexOfStartingAt(just)(no)(p)(i)(s)));
- add(`${M}stringLastIndexOf ${jn} ${L(p)} ${L(s)}`,mI(U._lastIndexOf(just)(no)(p)(s)));
- add(`${M}stringLastIndexOfFrom ${jn} ${L(p)} ${n(i)} ${L(s)}`,mI(U._lastIndexOfStartingAt(just)(no)(p)(i)(s)));
- add(`${M}stringSplit ${L(p)} ${L(s)}`,"["+C.split(p)(s).map(jS).join(", ")+"]");
- add(`${M}stringReplace ${L(p)} ${L(q)} ${L(s)}`,jS(C.replace(p)(q)(s)));
- add(`${M}stringReplaceAll ${L(p)} ${L(q)} ${L(s)}`,jS(C.replaceAll(p)(q)(s)));
- add(`${M}stringTrim ${L(s)}`,jS(C.trim(s)));
- add(`${M}stringJoin ${L(p)} [${L(s)},${L(q)},${L(p)}]`,jS(C.joinWith(p)([s,q,p])));
- add(`${M}arraySlice ${n(i)} ${n(j)} ${L(s)}`,jS(U.slice(i)(j)(s)));
- add(`${M}showString ${L(s)}`,jS(Sh.showStringImpl(s)));
- if(s.length){add(`${M}showChar ${s.charCodeAt(0)}`,jS(Sh.showCharImpl(s[0])));}
- const at0=Cp._unsafeCodePointAt0(null);
- add(`(${M}stringPoints ${L(s)}).map ${M}pointAt0`,jA(Cp._toCodePointArray(null)(at0)(s)));
- add(`${M}pointTake ${n(i)} ${L(s)}`,jS(Cp._take(null)(i)(s)));
- add(`${M}pointAt ${jn} ${M}pointAt0 ${n(i)} ${L(s)}`,mI(Cp._codePointAt(null)(just)(no)(at0)(i)(s)));
- add(`${M}pointCountPrefix ${M}pointAt0 (fun x => x < 100) ${L(s)}`,""+Cp._countPrefix(null)(at0)(x=>x<100)(s));
- const xs=arr(),m=r(5)+1,c=r(3);const f=(x,y)=>((x*m+y*c+1)%5)-2;
- add(`${M}arraySort (fun x y : Int => x * ${m} + y * ${c} + 1) (fun o => Int32.ofInt (o % 5 - 2)) ${LA(xs)}`,jA(A.sortByImpl(x=>y=>f(x,y),o=>o,xs)));
- add(`${M}arraySort (fun x y : Int => x - y) (fun o => Int32.ofInt o) ${LA(xs)}`,jA(A.sortByImpl(x=>y=>x-y,o=>o,xs)));
- add(`${M}arrayScanl (fun b (a : Int) => b * 2 - a) 1 ${LA(xs)}`,jA(A.scanlImpl(b=>a=>b*2-a,1,xs)));
- add(`${M}arrayScanr (fun (a : Int) b => b * 2 - a) 1 ${LA(xs)}`,jA(A.scanrImpl(a=>b=>b*2-a,1,xs)));
- add(`${M}arrayFindLastIndex (fun x => some x) none (fun x : Int => x < 3) ${LA(xs)}`,mI(A.findLastIndexImpl(just,no,x=>x<3,xs)));
- const a=int(),b=int(),e=r(8);
- add(`${M}quot ${n(a)} ${n(b)}`,""+(I.quot(a)(b)+0)); if(b)add(`${M}rem ${n(a)} ${n(b)}`,""+(I.rem(a)(b)+0));
- if(Math.abs(Math.pow(a,e))<=2**53)add(`${M}pow ${n(a)} ${n(e)}`,""+(I.pow(a)(e)+0));
- if(!(a<0&&(b&31)==0))add(`${M}zshr ${n(a)} ${n(b)}`,""+B.zshr(a)(b));
- add(`(${n(a)} >>> ${n(b)} : Int32)`,""+B.shr(a)(b)); add(`(${n(a)} <<< ${n(b)} : Int32)`,""+B.shl(a)(b));add(`(${n(a)} ^^^ ${n(b)} : Int32)`,""+B.xor(a)(b));
- const rad=2+r(35); add(`${M}showIntAs ${rad} ${n(a)}`,jS(I.toStringAs(rad)(a)));
- const t=["","-","+"][r(3)]+(r(2)?(a>>>0).toString(rad):str(3)); add(`${M}fromStringAs ${jn} ${rad} ${L(t)}`,mI((v=>v===null?v:v+0)(I.fromStringAsImpl(just)(no)(rad)(t))));
- const x=(r(2000)-1000)/[1,2,4,3,1e-7,1e3][r(6)]; const lx=(x<0?"(-":"(")+Math.abs(x).toExponential().replace("e+","e")+" : Float)";
- for(const [l,g] of [["numberFloor","floor"],["numberCeil","ceil"],["numberTrunc","trunc"],["numberRound","round"]]) add(`(let y := ${M}${l} ${lx}; (y == ${(v=>(v<0||Object.is(v,-0)?"(-":"(")+Math.abs(v).toExponential().replace("e+","e")+" : Float)")(N[g](x))}, decide (1.0 / y < 0.0)))`,`(true, ${1/N[g](x)<0})`);
-}
+const random = generator(1);
+const pick = (xs) => xs[random(xs.length)];
+const many = (n, make) => Array.from({ length: random(n) }, make);
 
-// Many small definitions compile much faster than one big one or thousands of commands.
-const size = 40;
-const chunks = Array.from({ length: Math.ceil(cases.length / size) }, (_, k) => {
-  const texts = cases.slice(k * size, (k + 1) * size).map(([lean]) => `(repr (${lean})).pretty 100000`);
-  return `def c${k} (_ : Unit) : List String := [${texts.join(",\n ")}]\n#eval IO.println (String.intercalate "\\n" (c${k} ()))`;
-});
-mkdirSync(".purs-prove", { recursive: true });
-const file = ".purs-prove/Models.lean";
-writeFileSync(file, `import Lean\nset_option linter.all false\n${extra}${pre}\n${chunks.join("\n")}\n`);
-let output;
-try {
-  output = execFileSync("elan", ["run", readFileSync("lean-toolchain", "utf8").trim(), "lean", file], { encoding: "utf8", maxBuffer: 1e9 });
-} catch (e) {
-  output = e.stdout;
-}
-const differs = (text) => ((process.exitCode = 1), console.log(text));
-const lines = output.split("\n").filter(Boolean);
-const plain = (text = "") => text.replace(/[()]/g, "").trim();
-if (lines.length !== cases.length) differs(`Lean answered ${lines.length} of ${cases.length}: ${output.slice(0, 500)}`);
-else cases.forEach(([lean, js], i) => {
-  if (plain(lines[i]) !== plain(js)) differs(`${lean}: Lean ${lines[i]}, JavaScript ${js}`);
+// How to make a value, write it in Lean, and print it the way the Lean code below does.
+const int = { type: "Int32", make: () => pick([random(8) - 4, random(100) - 50, (random(65536) * 65536 + random(65536)) | 0, 2147483647, -2147483648]), lean: (n) => `(${n} : Int32)`, text: (n) => `${n + 0}` };
+const small = { ...int, make: () => random(12) - 3 };
+const bool = { text: String };
+const bits = (x) => new BigUint64Array(Float64Array.of(x).buffer)[0];
+const number = { make: () => pick([random(100) - 50, 2147483647, 2147483648, random(1000) / 8 - 60, 0.5, -0.5, -0.2, 0.49999999999999994, 9007199254740991, -0.0, NaN]), lean: (x) => `(Float.ofBits ${bits(x)})`, text: (x) => `${bits(x)}` };
+const char = { type: "UInt16", make: () => pick("ab,1f \n\x01\"\\'\x7f\u3000\ud83d\ude00"), lean: (c) => `(${c.charCodeAt(0)} : UInt16)`, text: (c) => `${c.charCodeAt(0)}` };
+const array = (item) => ({ type: `List ${item.type}`, make: () => many(9, item.make), lean: (xs) => `([${xs.map(item.lean).join(", ")}] : List (${item.type}))`, text: (xs) => `[${xs.map(item.text).join(", ")}]` });
+const units = (s) => Array.from({ length: s.length }, (_, i) => s[i]);
+const string = (make) => ({ type: "List UInt16", make, lean: (s) => array(char).lean(units(s)), text: (s) => array(char).text(units(s)) });
+const text = string(() => many(7, () => pick(["a", "b", "ab", "aa", ",", "😀", "\ud83d", "\ude00", " ", "\n", "\x01", "1", '"', "\\", "\u3000", "\x7f"])).join(""));
+const part = string(() => many(3, () => pick(["a", "b", "ab", "aa"])).join(""));
+const maybe = (item) => ({ text: (x) => (x === Nothing.value ? "Nothing" : `Just ${item.text(x.value0)}`) });
+const record = (fields) => ({ text: (x) => Object.keys(fields).sort().map((k) => fields[k].text(x[k])).join(" & ") });
+const listed = (xs) => (xs === Nil.value ? [] : [xs.value0, ...listed(xs.value1)]);
+const list = {
+  make: () => array(int).make().reduceRight((tail, head) => new Cons(head, tail), Nil.value),
+  lean: (xs) => listed(xs).reduceRight((tail, head) => `(.Cons ${int.lean(head)} ${tail})`, "(.Nil : «PS-».Data.List.Types.List Int32)"),
+  text: (xs) => array(int).text(listed(xs)),
+};
+const the = (lean, js) => ({ make: () => js, lean: () => lean });
+const isSmall = the("(fun x : Int32 => x < 3)", (x) => x < 3);
+const halves = the("(fun x : Int32 => if x < 3 then .Nothing else .Just (x / 2))", (x) => (x < 3 ? Nothing.value : new Just(Math.trunc(x / 2))));
+const near = the("(fun x y : Int32 => x / 8 = y / 8)", (x) => (y) => Math.trunc(x / 8) === Math.trunc(y / 8));
+// Not a real order, so that it shows which elements are compared, and in which order.
+const compare = the("(fun x y : Int32 => if x % 7 < y % 5 then .LT else if x % 7 = y % 5 then .EQ else .GT)", (x) => (y) => (x % 7 < y % 5 ? LT.value : x % 7 === y % 5 ? EQ.value : GT.value));
+const minus = the("(fun x y : Int32 => x - y)", (x) => (y) => (x - y) | 0);
+
+const ints = array(int);
+const functions = {
+  "Data.Semiring.intMul": [int, int, int, (x, y) => Math.abs(x * y) <= 2 ** 53],
+  "Data.EuclideanRing.intDegree": [int, int],
+  "Data.EuclideanRing.intDiv": [int, int, int, (x, y) => x !== -2147483648 || y !== -1],
+  "Data.EuclideanRing.intMod": [int, int, int],
+  "Data.Int.quot": [int, int, int, (x, y) => x !== -2147483648 || y !== -1],
+  "Data.Int.rem": [int, int, int, (_, y) => y !== 0],
+  "Data.Int.fromNumber": [number, maybe(int)],
+  "Data.Number.floor": [number, number],
+  "Data.Number.ceil": [number, number],
+  "Data.Number.trunc": [number, number],
+  "Data.Number.round": [number, number],
+  "Data.Int.Bits.shl": [int, int, int],
+  "Data.Int.Bits.shr": [int, int, int],
+  "Data.Enum.fromCharCode": [int, char],
+  "Data.Array.index": [ints, small, maybe(int)],
+  "Data.Array.insertAt": [small, int, ints, maybe(ints)],
+  "Data.Array.deleteAt": [small, ints, maybe(ints)],
+  "Data.Array.updateAt": [small, int, ints, maybe(ints)],
+  "Data.Array.find": [isSmall, ints, maybe(int)],
+  "Data.Array.findIndex": [isSmall, ints, maybe(int)],
+  "Data.Array.findLastIndex": [isSmall, ints, maybe(int)],
+  "Data.Array.findMap": [halves, ints, maybe(int)],
+  "Data.Array.range": [small, small, ints],
+  "Data.Array.replicate": [small, int, ints],
+  "Data.Array.slice": [small, small, ints, ints],
+  "Data.Array.partitionImpl": [isSmall, ints, record({ yes: ints, no: ints })],
+  "Data.Array.deleteBy": [near, int, ints, ints],
+  "Data.Array.intersperse": [int, ints, ints],
+  "Data.Array.scanl": [minus, int, ints, ints],
+  "Data.Array.scanr": [minus, int, ints, ints],
+  "Data.Array.groupBy": [near, ints, array(ints)],
+  "Data.Array.sortBy": [compare, ints, ints],
+  "Data.Array.nubByEq": [near, ints, ints],
+  "Data.Array.nubBy": [compare, ints, ints],
+  "Data.List.Types.listMap": [the("(fun x : Int32 => x + 1)", (x) => (x + 1) | 0), list, list],
+  "Data.List.Types.foldableList.foldr": [minus, int, list, int],
+  "Data.List.length": [list, int],
+  "Data.List.filter": [isSmall, list, list],
+  "Data.List.mapMaybe": [halves, list, list],
+  "Data.String.CodeUnits.take": [small, text, text],
+  "Data.String.CodeUnits.drop": [small, text, text],
+  "Data.String.CodeUnits.slice": [small, small, text, text],
+  "Data.String.CodeUnits.charAt": [small, text, maybe(char)],
+  "Data.String.CodeUnits.toChar": [text, maybe(char)],
+  "Data.String.CodeUnits.splitAt": [small, text, record({ before: text, after: text })],
+  "Data.String.CodeUnits.countPrefix": [the("(fun c => c < 100)", (c) => c < "d"), text, int],
+  "Data.String.CodeUnits.indexOf": [part, text, maybe(int)],
+  "Data.String.CodeUnits.indexOf'": [part, small, text, maybe(int)],
+  "Data.String.CodeUnits.lastIndexOf": [part, text, maybe(int)],
+  "Data.String.CodeUnits.lastIndexOf'": [part, small, text, maybe(int)],
+  "Data.String.Common.split": [part, text, array(text)],
+  "Data.String.Common.joinWith": [part, array(text), text],
+  "Data.String.Common.replace": [part, text, text, text],
+  "Data.String.Common.replaceAll": [part, text, text, text],
+  "Data.String.Common.trim": [text, text],
+  "Data.String.CodePoints.toCodePointArray": [text, ints],
+  "Data.String.CodePoints.codePointAt": [small, text, maybe(int)],
+  "Data.String.CodePoints.countPrefix": [the("(fun c => c < 100)", (c) => c < 100), text, int],
+  "Data.String.CodePoints.length": [text, int],
+  "Data.String.CodePoints.take": [small, text, text],
+  "Data.Show.showIntImpl": [int, text],
+  "Data.Show.showCharImpl": [char, text],
+  "Data.Show.showStringImpl": [text, text],
+};
+
+const printing = `class Text (A : Type) where text : A → String
+open Text
+instance : Text Int32 := ⟨fun x => toString x⟩
+instance : Text Float := ⟨fun x => toString x.toBits⟩
+instance : Text UInt16 := ⟨fun x => toString x⟩
+instance {A : Type} [Text A] : Text (List A) := ⟨fun xs => "[" ++ ", ".intercalate (xs.map text) ++ "]"⟩
+instance {A : Type} [Text A] : Text («PS-».Data.Maybe.Maybe A) := ⟨fun | .Nothing => "Nothing" | .Just x => "Just " ++ text x⟩
+instance {A B : Type} [Text A] [Text B] : Text («PS-».«{no, yes}» A B) := ⟨fun x => text x.no ++ " & " ++ text x.yes⟩
+instance {A B : Type} [Text A] [Text B] : Text («PS-».«{after, before}» A B) := ⟨fun x => text x.after ++ " & " ++ text x.before⟩
+def items {A : Type} : «PS-».Data.List.Types.List A → List A | .Nil => [] | .Cons x xs => x :: items xs
+instance {A : Type} [Text A] : Text («PS-».Data.List.Types.List A) := ⟨fun xs => text (items xs)⟩`;
+
+test("the models give what the libraries give", async () => {
+  const cases = [];
+  for (const [name, [...types]] of Object.entries(functions)) {
+    const [, home, short] = name.match(/^((?:[A-Z]\w*\.)+)(.*)$/);
+    const f = inside[name] ?? (await load(home.slice(0, -1)))[short.replace("'", "$prime")];
+    const applies = typeof types.at(-1) === "function" ? types.pop() : () => true;
+    const result = types.pop();
+    for (let i = 0; i < 100; i++) {
+      const args = types.map((t) => t.make());
+      if (!applies(...args)) continue;
+      const value = f.length > 1 ? f(...args) : args.reduce((g, x) => g(x), f);
+      cases.push({ lean: `«PS-».${home}«${short}» ${types.map((t, k) => t.lean(args[k])).join(" ")}`, js: result.text(value) });
+    }
+  }
+  // Many small definitions compile much faster than one big one or thousands of commands.
+  const size = 40;
+  const chunks = Array.from({ length: Math.ceil(cases.length / size) }, (_, k) => {
+    const texts = cases.slice(k * size, (k + 1) * size).map((c) => `text (${c.lean})`);
+    return `def c${k} (_ : Unit) : List String := [${texts.join(",\n ")}]\n#eval IO.println ("\\n".intercalate (c${k} ()))`;
+  });
+  mkdirSync(".purs-prove", { recursive: true });
+  const file = ".purs-prove/Models.lean";
+  writeFileSync(file, [readFileSync("lean/Models.lean", "utf8"), printing, ...chunks].join("\n"));
+  const toolchain = readFileSync("lean-toolchain", "utf8").trim();
+  const { stdout } = await promisify(execFile)("elan", ["run", toolchain, "lean", file], { maxBuffer: 1e9 }).catch((e) => e);
+  const lines = stdout.trimEnd().split("\n");
+  cases.forEach((c, i) => assert.equal(lines[i], c.js, c.lean));
 });

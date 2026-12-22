@@ -5,6 +5,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.List (List(..), (:))
+import Data.List as List
 import Data.Maybe (Maybe(..))
 
 merge :: List Int -> List Int -> List Int
@@ -14,13 +15,9 @@ merge xs@(x : xs') ys@(y : ys')
 merge Nil ys = ys
 merge xs Nil = xs
 
-without :: Int -> List Int -> List Int
-without _ Nil = Nil
-without n (x : xs) = if x == n then without n xs else x : without n xs
-
 unique :: List Int -> List Int
 unique Nil = Nil
-unique (x : xs) = x : unique (without x xs)
+unique (x : xs) = x : unique (List.filter (_ /= x) xs)
 
 quicksort :: Array Int -> Array Int
 quicksort xs = case Array.uncons xs of

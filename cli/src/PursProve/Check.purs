@@ -1,32 +1,23 @@
 -- | Turns Lean's verdict into one line per theorem and errors at PureScript positions,
 -- | together with what the checks found.
-module PursProve.Check
-  ( Failure
-  , Report
-  , judge
-  , program
-  , render
-  ) where
+module PursProve.Check (Failure, Report, judge, program, render) where
 
 import Prelude
 
-import Data.Argonaut.Core (Json)
-import Data.Argonaut.Decode (JsonDecodeError, decodeJson, printJsonDecodeError, (.:))
+import Data.Argonaut.Decode (decodeJson, printJsonDecodeError)
 import Data.Argonaut.Decode.Parser (parseJson)
-import Data.Array (concatMap, elem, filter, find, index, mapMaybe, nubEq, null)
-import Data.Array as Array
+import Data.Array (concatMap, elem, filter, find, index, length, mapMaybe, mapWithIndex, nubByEq, nubEq, null, partition)
 import Data.Either (Either(..))
-import Data.Maybe (Maybe(..), maybe)
-import Data.String (Pattern(..), joinWith)
-import Data.String as String
-import Data.String.Regex as Regex
+import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
+import Data.String (Pattern(..), Replacement(..), contains, joinWith, replaceAll, split, stripPrefix)
+import Data.String.Regex (Regex, match, replace)
 import Data.String.Regex.Flags (global, noFlags)
 import Data.String.Regex.Unsafe (unsafeRegex)
 import Data.Traversable (traverse)
-import PursProve.CoreFn (QName(..), noPos, showQName)
+import PursProve.CoreFn (QName, noPos, showQName)
 import PursProve.Explore (Verdict(..))
-import PursProve.Lean (header, quote, root)
 import PursProve.Translate (Loc, Output)
+import PursProve.Write (globalName)
 
 type Failure = { loc :: Loc, message :: String }
 
@@ -39,119 +30,80 @@ type Report =
   , partial :: Array QName
   }
 
-type Message = { severity :: String, line :: Int, text :: String }
+-- | The Lean file, which ends by asking what each theorem rests on.
+program :: String -> Array Loc -> Output -> String
+program models theorems output = joinWith "\n"
+  ([ models ] <> map _.text output.lines <> map (\t -> "#print axioms " <> globalName t.name) (accepted theorems output) <> [ "" ])
 
--- | The theorems Lean is asked about, in the order it is asked.
 accepted :: Array Loc -> Output -> Array Loc
 accepted theorems output = filter (\t -> not (elem t.name (map _.loc.name output.rejected))) theorems
 
-program :: Array Loc -> Output -> String
-program theorems output = joinWith "\n"
-  (header <> map _.text output.lines <> map (\t -> "#print axioms " <> leanName t.name) (accepted theorems output) <> [ "" ])
-
-leanName :: QName -> String
-leanName (QName home name) = root <> joinWith "." (map quote (String.split (Pattern ".") home)) <> "." <> quote name
-
--- | A theorem counts as proved only when Lean says which axioms it rests on, they
--- | are all standard, and no error points at it.
-judge :: Array Loc -> Output -> String -> Either String Report
-judge theorems output stdout = do
-  messages <- case traverse decodeMessage (filter (_ /= "") (String.split (Pattern "\n") stdout)) of
-    Left e -> Left ("Lean's output wasn't understood: " <> e <> "\n" <> stdout)
-    Right ms -> Right ms
-  let
-    asked = accepted theorems output
-    firstPrint = Array.length header + Array.length output.lines + 1
-    locOf line = index output.lines (line - Array.length header - 1) >>= _.loc
-    errors = filter (\m -> m.severity == "error") messages
-    located = mapMaybe (\m -> locOf m.line <#> \loc -> { loc, message: m.text }) errors
-    stray = filter (\m -> m.line < firstPrint && locOf m.line == Nothing) errors
-    axiomsOf i = _.text <$> find (\m -> m.severity == "information" && m.line == firstPrint + i) messages
-    verdicts = Array.mapWithIndex (\i t -> { loc: t, sound: maybe false standardAxioms (axiomsOf i) }) asked
-    blamed = map _.loc.name located
-    unproved = mapMaybe
-      ( \v ->
-          if v.sound || elem v.loc.name blamed then Nothing
-          else Just { loc: v.loc, message: "depends on something that wasn't proved" }
-      )
-      verdicts
-  if null stray then Right
-    { proved: mapMaybe (\v -> if v.sound && not (elem v.loc.name blamed) then Just v.loc.name else Nothing) verdicts
-    , failures: map (\r -> { loc: r.loc, message: r.reason }) output.rejected <> firstPerTheorem (map (\f -> f { message = explain f.message }) (causes located)) <> unproved
-    , assumed: output.assumed
-    , partial: nubEq (mapMaybe (\m -> if m.text == "ps_partial" then _.name <$> locOf m.line else Nothing) messages)
-    }
-  else Left ("Lean rejected the translation. This is a bug in purs-prove:\n" <> joinWith "\n" (map _.text stray))
-  where
-  -- A definition that Lean refuses is unknown wherever it is used.
-  causes found = case filter (not <<< String.contains (Pattern "Unknown identifier `«PS-»") <<< _.message) found of
-    [] -> found
-    real -> real
-  firstPerTheorem found = nubEq (map _.loc.name found) # concatMap \name ->
+-- | A theorem counts as proved only when Lean says which axioms it rests on, and they
+-- | are all standard. One with an error rests on another.
+judge :: String -> Array Loc -> Output -> String -> Either String Report
+judge models theorems output stdout = case traverse (decodeJson <=< parseJson) (filter (_ /= "") (split (Pattern "\n") stdout)) of
+  Left e -> Left ("Lean's output wasn't understood: " <> printJsonDecodeError e <> "\n" <> stdout)
+  Right (messages :: Array { severity :: String, data :: String, pos :: { line :: Int } }) ->
     let
-      mine = filter (\f -> f.loc.name == name) found
+      before = length (split (Pattern "\n") models)
+      locOf m = _.loc <$> index output.lines (m.pos.line - before - 1)
+      isSound i = maybe false (standardAxioms <<< _.data) (find (\m -> m.pos.line == before + length output.lines + 1 + i && m.severity == "information") messages)
+      { yes, no } = partition _.sound (mapWithIndex (\i loc -> { loc, sound: isSound i }) (accepted theorems output))
+      -- A definition that Lean refuses is unknown wherever it is used.
+      errors = filter (\m -> m.severity == "error" && not (contains (Pattern "Unknown") m.data && contains (Pattern "«PS-»") m.data)) messages
+      located = nubByEq (\a b -> a.loc == b.loc) (mapMaybe (\m -> locOf m <#> { loc: _, message: explain m.data }) errors)
+      stray = filter (isNothing <<< locOf) errors
+      failures = output.rejected <> located
+      unexplained = filter (\t -> not (elem t.loc.name (map _.loc.name failures))) no
     in
-      filter (\f -> f.message /= "") (Array.nubBy (\a b -> compare a.loc.pos.line b.loc.pos.line) mine)
+      if null stray then Right
+        { proved: map _.loc.name yes
+        , failures: failures <> map (\{ loc } -> { loc, message: "depends on something that wasn't proved" }) unexplained
+        , assumed: output.assumed
+        , partial: nubEq (mapMaybe (\m -> if m.data == "ps_partial" then _.name <$> locOf m else Nothing) messages)
+        }
+      else Left ("Lean rejected the translation. This is a bug in purs-prove:\n" <> joinWith "\n" (map _.data stray))
 
 standardAxioms :: String -> Boolean
-standardAxioms text = case Regex.match (unsafeRegex "depends on axioms: \\[([^\\]]*)\\]" noFlags) text of
-  Just groups -> case Array.fromFoldable groups of
-    [ _, Just names ] -> Array.all (\n -> elem (String.trim n) [ "propext", "Quot.sound", "Classical.choice" ]) (String.split (Pattern ",") names)
-    _ -> false
-  Nothing -> String.contains (Pattern "does not depend on any axioms") text
+standardAxioms = isJust <<< match (unsafeRegex "does not depend on any axioms|depends on axioms: \\[(?:(?:propext|Quot\\.sound|Classical\\.choice)(?:,\\s*)?)+\\]" noFlags)
 
-decodeMessage :: String -> Either String Message
-decodeMessage line = case go =<< parseJson line of
-  Left e -> Left (printJsonDecodeError e)
-  Right m -> Right m
-  where
-  go :: Json -> Either JsonDecodeError Message
-  go json = do
-    o <- decodeJson json
-    severity <- o .: "severity"
-    pos <- o .: "pos"
-    row <- pos .: "line"
-    text <- o .: "data"
-    pure { severity, line: row, text }
-
--- | Lean's words for the two failures that come from recursion, and plain names in goals.
+-- | Lean's words for the failures that come from recursion, and plain names in goals.
 explain :: String -> String
-explain text
-  | String.contains (Pattern "fail to show termination") text || String.contains (Pattern "failed to prove termination") text || String.contains (Pattern "`grind` has failed") text =
-      "can't see that this recursion ends: some call isn't on a smaller part of an argument"
-  | String.contains (Pattern "to be monotone in its recursive calls") text = explain "fail to show termination"
-  | String.contains (Pattern "non positive occurrence") text = "a type that contains functions from itself isn't supported, because it can be used to loop forever"
-  | String.contains (Pattern "deterministic) timeout") text = "gave up: the checker ran out of time on this step"
-  | otherwise = tidy case String.stripPrefix (Pattern "unsolved goals\n") text of
-      Just goal -> "not proved. What is left to show:\n" <> goal
-      Nothing -> text
+explain text = message
+  where
+  says words = contains (Pattern words) text
+  message
+    | says "termination" || says "to be monotone in its recursive calls" = "can't see that this recursion ends: some call isn't on a smaller part of an argument"
+    | says "non positive occurrence" = "a type that contains functions from itself isn't supported, because it can be used to loop forever"
+    | says "deterministic) timeout" = "gave up: the checker ran out of time on this step"
+    | otherwise = plainNames (maybe text ("not proved. What is left to show:\n" <> _) (stripPrefix (Pattern "unsolved goals\n") text))
 
-tidy :: String -> String
-tidy =
-  String.replaceAll (Pattern "_root_.") (String.Replacement "")
-    <<< Regex.replace (unsafeRegex "[«»]" global) ""
-    -- Lean leaves out the start of names from the module at hand.
-    <<< Regex.replace (unsafeRegex "\\b(?!Int32\\.|UInt16\\.)(?:[A-Z][A-Za-z0-9_']*\\.)+(?=[A-Za-z_«])" global) ""
-    <<< Regex.replace (unsafeRegex "«PS-»\\.(?:(?:«[^»]*»|[A-Za-z0-9_']+)\\.)*(«[^»]*»|[A-Za-z0-9_'✝]+)" global) "$1"
+plainNames :: String -> String
+plainNames = replaceAll (Pattern "_root_.") (Replacement "")
+  <<< replace (everywhere "[«»]") ""
+  -- Lean leaves out the start of names from the module at hand.
+  <<< replace (everywhere "\\b(?!Int32\\.|UInt16\\.)(?:[A-Z][A-Za-z0-9_']*\\.)+(?=[A-Za-z_«])") ""
+  <<< replace (everywhere "«PS-»\\.(?:(?:«[^»]*»|[A-Za-z0-9_']+)\\.)*(«[^»]*»|[A-Za-z0-9_'✝]+)") "$1"
+
+everywhere :: String -> Regex
+everywhere pattern = unsafeRegex pattern global
 
 render :: Report -> Array { loc :: Loc, verdict :: Verdict } -> { ok :: Boolean, text :: String }
-render report checks = { ok: null failures, text: joinWith "\n" (map (\n -> "PROVED  " <> showQName n) report.proved <> passed <> map (\n -> "FAILED  " <> showQName n) failed <> concatMap detail failures <> trusted) }
+render report checks = { ok: null failures, text: joinWith "\n" (lines <> concatMap detail failures <> trusted) }
   where
-  passed = checks # mapMaybe \{ loc, verdict } -> case verdict of
+  lines = map (\n -> "PROVED  " <> showQName n) report.proved
+    <> mapMaybe passed checks
+    <> map (\n -> "FAILED  " <> showQName n) (nubEq (map _.loc.name failures))
+  passed { loc, verdict } = case verdict of
     Checked amount -> Just ("CHECKED " <> showQName loc.name <> " (" <> amount <> ")")
     Sampled amount -> Just ("SAMPLED " <> showQName loc.name <> " (" <> amount <> ")")
     Failed _ -> Nothing
-  failures = report.failures <> mapMaybe
-    ( \{ loc, verdict } -> case verdict of
-        Failed message -> Just { loc, message }
-        _ -> Nothing
-    )
-    checks
-  failed = nubEq (map _.loc.name failures)
+  failures = report.failures <> mapMaybe failed checks
+  failed { loc, verdict } = case verdict of
+    Failed message -> Just { loc, message }
+    _ -> Nothing
   trusted = listed "Taken to be pure functions, because they are foreign: " report.assumed
     <> listed "May run forever for some arguments, and the proofs only cover the others: " report.partial
   listed what names = if null names then [] else [ "", what <> joinWith ", " (map showQName names) ]
-  detail f =
-    [ "", f.loc.path <> place f.loc.pos <> "  " <> showQName f.loc.name ]
-      <> map ("    " <> _) (String.split (Pattern "\n") f.message)
+  detail { loc, message } = [ "", loc.path <> place loc.pos <> "  " <> showQName loc.name ] <> map ("    " <> _) (split (Pattern "\n") message)
   place pos = if pos == noPos then "" else ":" <> show pos.line <> ":" <> show pos.column
