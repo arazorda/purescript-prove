@@ -72,6 +72,7 @@ Each of these is a folder in [packages](packages). Take those you need:
 | `prove-network` | Programs in several processes. Needs `prove-aff` |
 | `prove-database` | Transactions, as in Postgres. Needs `prove-aff` and `prove-network` |
 | `prove-turso` | Batches, as in Turso. Needs `prove-aff` and `prove-network` |
+| `prove-queue` | At-least-once queues and versioned KV stores. Needs `prove-aff` and `prove-network` |
 | `prove-machine` | State machines |
 
 ## Quick start
@@ -180,6 +181,7 @@ every value of them.
 |---|---|
 | `qed` | Follows from the definitions |
 | `by [ lemma x, ... ]` | Follows from these theorems |
+| `claim law proof rest` | Proves an intermediate law, then uses it in the rest of the proof |
 | `case x of ...` | One proof per case |
 
 A theorem that uses itself on a smaller part of an argument is a proof by induction.
@@ -289,8 +291,11 @@ paidOnce = everyOrder do
 | | |
 |---|---|
 | `request process task program` | Runs it in the process and waits for the answer. At any time it may fail because no answer comes, while the process goes on or only gets the request later |
+| `requestAtLeastOnce process task program` | Like `request`, except the network may drop or duplicate the request (0, 1, or 2 deliveries), to check idempotency |
 | `start process task program` | Runs it in the process without waiting |
 | `crash process` | At some point, all that goes on in the process stops, without cleaning up |
+| `partition a b` | Splits the network between two processes so requests between them cannot be delivered or answered; returns an effect to heal it |
+| `outside effect` | Runs an effect outside any process context, so background work outlives crashes |
 
 What outlives a crash is what you keep outside, such as the `Ref` that stands for a disk. See
 [Payments.Checks](examples/src/Payments/Checks.purs), where a shop that crashes between
@@ -325,16 +330,18 @@ once, whoever asks at the same time and wherever the server crashes.
 | | |
 |---|---|
 | `transaction db isolation run` | `ReadCommitted`, `RepeatableRead` or `Serializable`. If its process crashes, it is undone |
-| `select`, `selectForUpdate` | The second one also locks the rows |
+| `newDatabaseWith { connections }` | Limits how many concurrent transactions can run at once, to catch pool starvation deadlocks |
+| `savepoint tx run` | Runs statements under a savepoint, rolling back only that part if it fails (`Either Error a`) |
+| `select`, `selectForUpdate`, `selectForUpdateSkipLocked`, `selectForUpdateNoWait` | Row locking variants (`FOR UPDATE`, `SKIP LOCKED`, `NOWAIT`) |
 | `update`, `delete` | Say how many rows there were |
-| `insert`, `insertIfNew` | The second one is `ON CONFLICT DO NOTHING` |
+| `insert`, `insertIfNew`, `upsert`, `upsertOn` | `ON CONFLICT DO NOTHING` and `ON CONFLICT DO UPDATE` |
 | `rows table` | What is committed, to look at in the end |
 
-They fail with `duplicate key in <table>`, `could not serialize access` and `deadlock
-detected`. As in Postgres, any of a deadlock can be the one that fails, and `Serializable` may
-also fail transactions that would have been fine. Of three in a tangle, Postgres now and then
-fails two where this fails one. There are no foreign keys, no `SKIP LOCKED`
-and no limit on connections.
+They fail with `duplicate key in <table>`, `could not serialize access`, `deadlock
+detected` and `could not obtain lock on row in relation "<table>"`. As in Postgres, any of a
+deadlock can be the one that fails, and `Serializable` may also fail transactions that would
+have been fine. Of three in a tangle, Postgres now and then fails two where this fails one.
+There are no foreign keys.
 
 ## Turso
 
@@ -363,9 +370,11 @@ what goes wrong otherwise.
 
 | | |
 |---|---|
-| `insert`, `insertIfNew` | The second one is `ON CONFLICT DO NOTHING`. It still fails for a `CHECK` or a foreign key |
+| `insert`, `insertIfNew`, `upsert` | `ON CONFLICT DO NOTHING` and `ON CONFLICT DO UPDATE`. Still fail for a `CHECK` or a foreign key |
 | `update`, `delete` | Like the ones before, say how many rows there were |
-| `insertFrom`, `insertIfNewFrom`, `updateFrom`, `deleteFrom` | With a subquery, such as `from orders`, for `INSERT ... SELECT` or `WHERE id IN (SELECT ...)` |
+| `insertFrom`, `insertIfNewFrom`, `upsertFrom`, `updateFrom`, `deleteFrom` | With a subquery, such as `from orders`, for `INSERT ... SELECT` or `WHERE id IN (SELECT ...)` |
+| `insertReturning`, `updateReturning`, `deleteReturning` (and `*FromReturning`) | Return the inserted, updated or deleted rows |
+| `onDeleteCascade`, `onDeleteSetNull`, `referencesOnDelete` | Foreign-key delete actions (`Restrict`, `Cascade`, `SetNull`) |
 | `select` | Reads in a batch. Several of them see the same state |
 | `mayLoseAnswers db` | The same database, where a batch may get no answer. It may have happened or not, or happen later, also when its process has crashed |
 | `rows table` | What is committed, to look at in the end |
@@ -394,8 +403,25 @@ Some things to know:
 - **Subqueries are read before the statement changes anything.** In SQL, one in `SET` that is about
   both the row and its own table sees the rows that have changed already.
 
-There are no interactive transactions, no `ON DELETE CASCADE`, and no foreign keys from a table to
-itself.
+There are no interactive transactions, and no foreign keys from a table to itself.
+
+## Queues and key-value stores
+
+With `prove-queue`, concurrent checks can also model at-least-once job queues (`Proof.Queue`)
+and versioned key-value stores (`Proof.KV`):
+
+| `Proof.Queue` | |
+|---|---|
+| `newQueue`, `newQueueWith { maxAttempts, visibilityTimeout }` | Creates a queue (`NoTimeout`, `AnyTime`, or `AfterMs`) |
+| `enqueue`, `receive`, `tryReceive` | Enqueue and lease messages; crashing consumers or expired visibility timeouts redeliver automatically |
+| `ack`, `nack` | Acknowledge or release a lease (stale leases are rejected); messages past `maxAttempts` move to `deadLetters` |
+| `pending`, `inFlight`, `deadLetters` | Inspect queue state at the end of a check |
+
+| `Proof.KV` | |
+|---|---|
+| `newStore`, `get`, `put`, `putWithTtl` | Versioned key-value entries with optional TTL expiry (`AnyTime` or `AfterMs`) |
+| `putIfAbsent`, `compareAndSet`, `compareAndDelete` | Atomic conditional inserts, CAS/ETag updates, and deletes (plus `*WithTtl` variants) |
+| `delete`, `snapshot`, `entries` | Remove keys or inspect final store contents |
 
 ## State machines
 
@@ -450,12 +476,15 @@ An action that isn't possible returns the state as it was.
 | `fair actions` | One of these happens at some point, if from then on one is always possible |
 | `stronglyFair actions` | The same if one is possible again and again |
 | `onlyWhile p` | Doesn't go on from states where this is false |
+| `canonical f` | Symmetry reduction: maps equivalent states to a single canonical state for deduplication |
 
 - **`values` lists every action.** It takes the numbers from -3 to 3, the strings `""`,
-  `"a"` and `"b"`, and arrays of at most two elements. `valuesFrom small { ints = [ 0, 100 ] }`
-  takes others, and you can always write the list yourself. Your types need `Generic`, and
-  `values` / `valuesFrom` requires finite (non-recursive) `Generic` types — for a recursive
-  type such as `List`, write a custom list of actions instead.
+  `"a"` and `"b"`, arrays of at most two elements, and recursive `Generic` types up to
+  `depth` 2. `valuesFrom small { ints = [ 0, 100 ], depth = 1 }` takes others, and you can
+  always write the list yourself. Your types need `Generic`.
+- **Visual counterexamples and graphs.** `stateGraph`, `traceDiagram`, and `counterexample`
+  render bounded reachable state graphs, safety traces, and liveness lassos as Mermaid
+  diagrams.
 - **Nothing has to happen unless you say so.** Users leave and servers go down. So
   `eventually` fails until `fair` says what does go on by itself.
 - **What is outside has to be in the state too**, such as requests that are under way.

@@ -33,7 +33,7 @@ import Effect.Class (liftEffect)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (anyTime)
-import Proof.Network (later, onCrash, resumeHere)
+import Proof.Network (later, onCrash, outside, resumeHere)
 
 -- | How a leased message's visibility timeout behaves.
 data VisibilityTimeout
@@ -88,8 +88,7 @@ newtype Queue a = Queue
   }
 
 -- | Creates a queue with sensible defaults (`maxAttempts: 3`, `visibilityTimeout: AnyTime`).
--- | Make it outside of any `Process` (at the top of an `EveryOrder`) so visibility timeouts
--- | outlive crashing workers.
+-- | Visibility timeouts always run outside any `Process` so they outlive crashing workers.
 newQueue :: forall a. Aff (Queue a)
 newQueue = newQueueWith { maxAttempts: 3, visibilityTimeout: AnyTime }
 
@@ -101,14 +100,13 @@ newQueueWith { maxAttempts, visibilityTimeout } = do
     AfterMs ms | ms < 0 -> throwError (error "visibilityTimeout must be non-negative")
     _ -> pure unit
   liftEffect $ map Queue $
-    { maxAttempts, visibilityTimeout, ids: _, tokens: _, ready: _, inFlight: _, dead: _, waiters: _, outside: _ }
+    { maxAttempts, visibilityTimeout, ids: _, tokens: _, ready: _, inFlight: _, dead: _, waiters: _, outside }
       <$> Ref.new 0
       <*> Ref.new 0
       <*> Ref.new []
       <*> Ref.new Map.empty
       <*> Ref.new []
       <*> Ref.new []
-      <*> resumeHere
 
 -- | Enqueues a new message at the back of the queue.
 enqueue :: forall a. Queue a -> a -> Aff Unit

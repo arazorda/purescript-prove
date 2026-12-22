@@ -56,7 +56,7 @@ import Effect.Class (liftEffect)
 import Effect.Exception (error, throw)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
-import Proof.Network (later, onCrash, resumeHere)
+import Proof.Network (later, onCrash, outside, resumeHere)
 
 newtype Database = Database
   { losesAnswers :: Boolean
@@ -191,10 +191,9 @@ runDeleteHandlers handlers deleted undo extraChecks = foldM step (Right unit) ha
   step (Left v) _ = pure (Left v)
   step (Right _) h = h deleted undo extraChecks
 
--- | A database of its own. Make it outside of any `Process` (at the top of an `EveryOrder`),
--- | because it keeps the place where it was made to run requests that outlive a crashing process.
+-- | A database of its own. Requests that outlive a crashing process always run outside any `Process`.
 newDatabase :: Aff Database
-newDatabase = liftEffect (Database <<< { losesAnswers: false, outside: _ } <$> resumeHere)
+newDatabase = pure (Database { losesAnswers: false, outside })
 
 -- | The same database over a network that loses things. At any time, a batch may fail because no
 -- | answer comes. It may then have happened or not, or still happen later. That is also so when its

@@ -32,7 +32,7 @@ import Effect.Class (liftEffect)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (anyTime)
-import Proof.Network (later, resumeHere)
+import Proof.Network (later, outside)
 
 -- | Monotonic version / ETag for optimistic concurrency control.
 newtype Version = Version Int
@@ -73,13 +73,12 @@ newtype Store k v = Store
   , outside :: Effect Unit -> Effect Unit
   }
 
--- | Creates a new empty key-value store. Make it outside of any `Process` (at the top of an
--- | `EveryOrder`) so TTL expiry outlives crashing workers.
+-- | Creates a new empty key-value store. TTL expiry always runs outside any `Process`
+-- | so it outlives crashing workers.
 newStore :: forall k v. Aff (Store k v)
-newStore = liftEffect $ map Store $ { versions: _, data: _, outside: _ }
+newStore = liftEffect $ map Store $ { versions: _, data: _, outside }
   <$> Ref.new 0
   <*> Ref.new Map.empty
-  <*> resumeHere
 
 -- | Reads the current value and version for a key, if present.
 get :: forall k v. Ord k => Store k v -> k -> Aff (Maybe (Entry v))
