@@ -146,7 +146,7 @@ tidy =
 render :: Report -> Explored -> String
 render report explored = joinWith "\n"
   ( map (\n -> "PROVED  " <> showQName n) report.proved
-      <> map (\c -> "CHECKED " <> showQName c.name <> " (" <> show c.orders <> (if c.orders == 1 then " order)" else " orders)")) explored.checked
+      <> map (\c -> "CHECKED " <> showQName c.name <> " (" <> c.amount <> ")") explored.checked
       <> map (\n -> "FAILED  " <> showQName n) failed
       <> concatMap detail failures
       <> trusted
@@ -158,6 +158,7 @@ render report explored = joinWith "\n"
   trusted = listed "Taken to be pure functions, because they are foreign: " report.assumed
     <> listed "May run forever for some arguments, and the proofs only cover the others: " report.partial
     <> listed "Look at the time, and were only checked with the earliest time each step can have: " explored.timed
+    <> listed "Have more states, which their `onlyWhile` leaves out: " explored.limited
   listed what names = if null names then [] else [ "", what <> joinWith ", " (map showQName names) ]
   detail f =
     [ "", f.loc.path <> place f.loc.pos <> "  " <> showQName f.loc.name ]

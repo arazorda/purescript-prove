@@ -1,0 +1,12 @@
+package:
+  name: prove-machine
+  description: Check state machines in every state they can reach
+  dependencies:
+    - arrays
+    - effect
+    - integers
+    - maybe
+    - ordered-collections
+    - prelude
+    - record
+    - refs

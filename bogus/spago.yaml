@@ -14,10 +14,12 @@ package:
     - lists
     - foldable-traversable
     - maybe
+    - partial
     - prelude
     - parallel
     - prove
     - prove-aff
+    - prove-machine
     - refs
     - strings
     - transformers

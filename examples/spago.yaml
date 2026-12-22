@@ -17,6 +17,7 @@ package:
     - parallel
     - prove
     - prove-aff
+    - prove-machine
     - refs
     - strings
     - tailrec

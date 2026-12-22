@@ -41,6 +41,7 @@ type Options =
   , package :: Maybe String
   , modules :: Array String
   , orders :: Int
+  , states :: Int
   }
 
 -- | The modules to look at, and which of them have theorems and checks.
@@ -51,14 +52,15 @@ usage = joinWith "\n"
   [ "Usage: purs-prove [options] [MODULE...]"
   , ""
   , "Compiles the project, proves every theorem in it, and runs every check of a"
-  , "concurrent program, or only those in the given modules. Exits with 1 if any"
-  , "of them fails."
+  , "concurrent program or a state machine, or only those in the given modules."
+  , "Exits with 1 if any of them fails."
   , ""
   , "  -p, --package NAME  The spago package to build"
   , "  --output DIR        Where compiled modules go (default: .purs-prove/output)"
   , "  --no-build          Check what is in the output folder. It must have been compiled"
   , "                      with `--codegen corefn,docs,js`"
   , "  --orders N          How many orders to try for each check (default: 100000)"
+  , "  --states N          How many states to try for each check (default: 1000000)"
   , "  -h, --help          Show this text"
   ]
 
@@ -67,7 +69,7 @@ main = do
   args <- Array.drop 2 <$> Process.argv
   if elem "--help" args || elem "-h" args then log usage
   else do
-    result <- try case parse { build: true, output: ".purs-prove/output", package: Nothing, modules: [], orders: 100000 } args of
+    result <- try case parse { build: true, output: ".purs-prove/output", package: Nothing, modules: [], orders: 100000, states: 1000000 } args of
       Left problem -> throw (problem <> "\n\n" <> usage)
       Right options -> check options
     case result of
@@ -79,17 +81,17 @@ parse options args = case uncons args of
   Nothing -> Right options
   Just { head: "--no-build", tail } -> parse options { build = false } tail
   Just { head: "--output", tail } -> value tail \v -> options { output = v }
-  Just { head: "--orders", tail } | Just { head: n, tail: rest } <- uncons tail, Just orders <- positive n -> parse options { orders = orders } rest
-  Just { head: "--orders" } -> Left "--orders needs a number above zero"
+  Just { head: "--orders", tail } -> number "--orders" tail \n -> options { orders = n }
+  Just { head: "--states", tail } -> number "--states" tail \n -> options { states = n }
   Just { head: "-p", tail } -> value tail \v -> options { package = Just v }
   Just { head: "--package", tail } -> value tail \v -> options { package = Just v }
   Just { head, tail }
     | String.take 1 head == "-" -> Left ("Unknown option " <> head)
     | otherwise -> parse options { modules = Array.snoc options.modules head } tail
   where
-  positive text = case Int.fromString text of
-    Just n | n > 0 -> Just n
-    _ -> Nothing
+  number name rest set = case uncons rest of
+    Just { head, tail } | Just n <- Int.fromString head, n > 0 -> parse (set n) tail
+    _ -> Left (name <> " needs a number above zero")
   value rest set = case uncons rest of
     Just { head, tail } -> parse (set head) tail
     Nothing -> Left "An option is missing its value"
@@ -112,8 +114,8 @@ check options = do
   when (null theorems && null checks) (throw "No theorems or checks found")
   report <- if null theorems then pure nothing else prove options loaded.modules theorems
   explored <-
-    if null checks then pure { checked: [], failures: [], timed: [] }
-    else explore { output: options.output, limit: options.orders } checks
+    if null checks then pure { checked: [], failures: [], timed: [], limited: [] }
+    else explore { output: options.output, orders: options.orders, states: options.states } checks
   log (render report explored)
   pure (succeeded report explored)
 

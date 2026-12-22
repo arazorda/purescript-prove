@@ -1,9 +1,11 @@
 // Runs one check in a thread of its own, so that checks don't share what modules keep.
 import { parentPort, workerData } from "node:worker_threads";
-import { explore, message } from "./explorer.mjs";
+import { message } from "./message.mjs";
 
-const { url, name, limit } = workerData;
+const { url, name, kind, limit } = workerData;
 try {
+  // This comes first, because it replaces timers and the like.
+  const { explore } = await import(kind === "states" ? "./machine.mjs" : "./explorer.mjs");
   const loaded = await import(url);
   parentPort.postMessage(await explore(loaded[name], limit, () => parentPort.postMessage({ kind: "busy" })));
 } catch (error) {

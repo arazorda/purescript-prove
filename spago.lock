@@ -42,9 +42,11 @@
             "lists",
             "maybe",
             "parallel",
+            "partial",
             "prelude",
             "prove",
             "prove-aff",
+            "prove-machine",
             "refs",
             "strings",
             "transformers",
@@ -107,11 +109,30 @@
             "prelude",
             "prove",
             "prove-aff",
+            "prove-machine",
             "refs",
             "strings",
             "tailrec",
             "transformers",
             "tuples"
+          ]
+        },
+        "test": {
+          "dependencies": []
+        }
+      },
+      "prove-machine": {
+        "path": "machine",
+        "core": {
+          "dependencies": [
+            "arrays",
+            "effect",
+            "integers",
+            "maybe",
+            "ordered-collections",
+            "prelude",
+            "record",
+            "refs"
           ]
         },
         "test": {

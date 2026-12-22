@@ -7,6 +7,7 @@
 import { format } from "node:util";
 import { promiseHooks } from "node:v8";
 import { Clock } from "./clock.mjs";
+import { message } from "./message.mjs";
 
 const MAX_STEPS = 1000;
 const START_OF_TIME = Date.UTC(2000, 0, 1);
@@ -156,7 +157,6 @@ class Run {
 }
 
 const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th");
-export const message = (error) => (error instanceof Error ? error.message : String(error));
 
 let current = new Run([], []);
 // How many handles Node has open when nothing is going on.
