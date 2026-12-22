@@ -6,6 +6,8 @@ import Prelude
 
 import Control.Parallel (parTraverse_)
 import Data.Array (all, modifyAtIndices, replicate, (..))
+import Effect.Class (liftEffect)
+import Effect.Ref as Ref
 import Proof.Concurrent (EveryOrder, anyTime, everyOrder)
 import Proof.Machine (EveryState, always, everyState)
 
@@ -21,5 +23,7 @@ counters = everyState
 -- | Five programs of three steps, so more than 10^8 orders.
 crowd :: EveryOrder
 crowd = everyOrder do
-  parTraverse_ (\n -> anyTime ("arriving " <> show n) *> anyTime "looking" *> anyTime "leaving") (1 .. 5)
+  visits <- liftEffect (Ref.new 0)
+  let visit = anyTime "visiting" *> liftEffect (Ref.modify_ (_ + 1) visits)
+  parTraverse_ (\_ -> visit *> visit *> visit) (1 .. 5)
   pure true

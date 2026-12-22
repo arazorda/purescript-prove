@@ -1,7 +1,7 @@
 // `purs-prove` puts this in place before it runs a check (see explore/orders.mjs).
 const explorer = globalThis[Symbol.for("purs-prove.explorer")];
 
-export const newProcessImpl = (name) => () => ({ name, crashed: [] });
+export const newProcessImpl = (name) => () => ({ name, crashed: [], cell: explorer.cell() });
 
 export const nameOf = (process) => process.name;
 
@@ -19,9 +19,11 @@ export const resumeHere = () => {
 export const onCrash = (undo) => () => {
   const { process } = explorer.context();
   if (!process) return () => {};
+  explorer.touch(process.cell, false);
   const run = () => undo();
   process.crashed.push(run);
   return () => {
+    explorer.touch(process.cell, false);
     process.crashed = process.crashed.filter((r) => r !== run);
   };
 };

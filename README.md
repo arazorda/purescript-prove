@@ -154,8 +154,14 @@ goes on forever. Timers never fire early but may fire late, so a short `delay` t
 later can still lose to a long one.
 
 It covers every order, but only for the inputs and the number of fibers it has, so keep both
-small and use `choose`. Nine steps in three fibers have 1,680 orders, and twelve in four have
-369,600. It stops at 100,000 and then counts as failed, which `--orders` changes.
+small and use `choose`. When two steps touch nothing of the same, such as two `Ref`s, it only
+tries one order of the two, and those are the orders it counts. It stops at 100,000 and then
+counts as failed, which `--orders` changes.
+
+To see what steps touch, it watches `Ref`, `AVar`, `Aff` and `ST`. If a check loads other
+JavaScript that could keep something, such as a database driver, it tries every order after
+all and says so. That can be a thousand times as many, so keep what a check needs in modules
+without such JavaScript.
 
 See [Accounts.Checks](examples/src/Accounts/Checks.purs) and
 [Suggestions.Checks](examples/src/Suggestions/Checks.purs).
@@ -300,8 +306,9 @@ A theorem that reaches one of these fails and says why:
 - The translation, in [cli/src/PursProve](cli/src/PursProve), and what
   [Models.lean](lean/Models.lean) says about library functions, which the tests compare with
   the JavaScript on random inputs
-- For checks, that [explore](explore) tries every order and every state. The tests compare
-  it with simulated event loops, and with a simpler search on random machines
+- For checks, that [explore](explore) tries every order and every state that makes a
+  difference. The tests compare it with simulated event loops, and with simpler searches on
+  random programs and machines
 - That foreign functions have the type they claim, and are pure unless they are effects.
   An `Error` that isn't a JavaScript error breaks this
 - The PureScript compiler, and Lean's checker

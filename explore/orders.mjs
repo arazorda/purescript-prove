@@ -2,6 +2,11 @@
 // the beginning and is told which choices to make; after those it takes the first one
 // each time, and notes what else it could have done.
 //
+// Two steps next to each other that touch nothing of the same make no difference the other
+// way around, so only one of the two orders is tried. This is what is known as sleep sets
+// (Godefroid, 1996): once everything that starts with a step has been tried, that step
+// sleeps in the other branches until something touches what it does.
+//
 // Loading this replaces timers, the clock and random numbers, so it has to come before
 // the code to check.
 import { format } from "node:util";
@@ -18,6 +23,10 @@ const { setImmediate: realSetImmediate, Date: RealDate } = globalThis;
 // while a promise is being settled, so the search has to start from outside of one.
 const settle = () => process._tickCallback();
 
+// What a step reads and writes: a Map from what it is to whether it writes.
+const clash = (a, b) => a.has(EVERYTHING) || b.has(EVERYTHING) || [...a].some(([cell, writes]) => b.has(cell) && (writes || b.get(cell)));
+const EVERYTHING = "everything";
+
 class Run {
   clock = new Clock();
   pending = [];
@@ -33,12 +42,19 @@ class Run {
   random = 1;
   // Whose code is running. What it starts belongs to the same one.
   context = { who: "" };
+  // What the last step touched, and what the conditions read.
+  touched = new Map();
+  watched = new Map();
+  cells = 0;
+  // Steps that need no trying until something clashes with them, and what they touch.
+  asleep = new Map();
 
   // `given` are the choices to make, and `expected` those there were the last time.
   // `choose` picks one of so many when it isn't told what to take.
-  constructor(given, expected, choose = () => 0) {
+  constructor(given, expected, skip, choose = () => 0) {
     this.given = given;
     this.expected = expected;
+    this.skip = skip;
     this.choose = choose;
   }
 
@@ -46,20 +62,35 @@ class Run {
     this.outcome = this.outcome || outcome;
   }
 
-  // Takes one of these. `options` are what they are called.
+  // Has a name that is the same when the steps before come in another order. If two get the
+  // same name, that only means that fewer steps are left out.
+  cell() {
+    return `${this.last?.id} ${this.cells++}`;
+  }
+
+  touch(cell, writes) {
+    this.touched.set(cell, writes || this.touched.get(cell) === true);
+  }
+
+  // Takes one of these. `options` are what they are called. `tried` is for what those that
+  // were taken here touched, in this run and others.
   pick(options) {
-    if (options.length === 1) return 0;
+    if (options.length === 1) return { taken: 0, tried: new Map() };
     const at = this.choices.length;
     const seen = options.join("\n");
-    if (at < this.given.length && this.expected && this.expected[at].seen !== seen) this.end(UNREPEATABLE);
+    const before = at < this.given.length ? this.expected?.[at] : undefined;
+    if (before && before.seen !== seen) this.end(UNREPEATABLE);
     const wanted = this.given[at] ?? this.choose(options.length);
     const taken = wanted < options.length ? wanted : 0;
-    this.choices.push({ taken, count: options.length, seen });
-    return taken;
+    const choice = { taken, count: options.length, seen, tried: before?.tried ?? new Map() };
+    this.choices.push(choice);
+    return choice;
   }
 
   add(event) {
-    const { who } = this.context;
+    const { who, process } = this.context;
+    if (process) this.touch(process.cell, false);
+    if (event.after !== undefined) this.touch(EVERYTHING, true);
     event = { ...event, context: this.context, label: who ? `${who}: ${event.label}` : event.label };
     const nth = (this.labels.get(event.label) ?? 0) + 1;
     this.labels.set(event.label, nth);
@@ -68,11 +99,15 @@ class Run {
   }
 
   remove(id) {
+    this.touch(this.pending.find((e) => e.id === id)?.after === undefined ? `event ${id}` : EVERYTHING, true);
     this.pending = this.pending.filter((e) => e.id !== id);
   }
 
   fire(event) {
+    this.touched = new Map();
+    this.cells = 0;
     this.remove(event.id);
+    if (event.kind === "quiet") this.touch(EVERYTHING, true);
     this.story.push({ event });
     this.fired++;
     this.last = event;
@@ -104,17 +139,34 @@ class Run {
     }
     if (possible.length === 0) return this.end("never ends, as nothing is left that could wake it up (something real, such as a file, doesn't count)");
     if (this.fired === MAX_STEPS) return this.end(`still going after ${MAX_STEPS} steps`);
-    const { event, attempt } = possible[this.pick(possible.map((p) => `${p.event.id} ${p.event.label}`))];
-    this.clock.accept(attempt);
-    this.fire(event);
+    const awake = possible.filter((p) => !this.asleep.has(p.event.id));
+    if (awake.length === 0) return this.end(TRIED);
+    const { taken, tried } = this.pick(awake.map((p) => `${p.event.id} ${p.event.label}`));
+    if (this.skip) for (const { event } of awake.slice(0, taken)) this.asleep.set(event.id, tried.get(event.id));
+    this.clock.accept(awake[taken].attempt);
+    this.fire(awake[taken].event);
+    this.tried = tried;
+  }
+
+  // Everything that follows from the last step has happened.
+  rest() {
+    settle();
+    const { touched } = this;
+    this.touched = new Map();
+    for (const { name, condition } of this.conditions) this.guard(() => condition() || this.end(`"${name}" doesn't hold`));
+    // What the conditions see has to come in every order.
+    const seen = new Map([...this.watched, ...this.touched]);
+    if (this.conditions.length > 0 && clash(seen, touched)) touched.set("conditions", true);
+    this.watched = this.touched;
+    this.tried?.set(this.last.id, touched);
+    for (const [id, other] of this.asleep) if (clash(other, touched)) this.asleep.delete(id);
   }
 
   all() {
-    while (true) {
-      settle();
-      for (const { name, condition } of this.conditions) this.guard(() => condition() || this.end(`"${name}" doesn't hold`));
-      if (this.outcome !== undefined) break;
+    this.rest();
+    while (this.outcome === undefined) {
       this.next();
+      if (this.outcome !== TRIED) this.rest();
     }
     if (this.expected && this.choices.length < this.given.length) this.outcome = UNREPEATABLE;
     // `Aff` throws what a fiber failed with in a timer of its own.
@@ -139,6 +191,8 @@ class Run {
 const UNREPEATABLE =
   "does something else when it runs again in the same order, so its orders can't be tried. It may keep something from the run before, such as a `Ref` outside the check";
 
+const TRIED = "goes on like another order";
+
 let current = new Run([]);
 // How many handles Node has open when nothing is going on.
 let quiet = 0;
@@ -162,12 +216,14 @@ globalThis.Date = class extends RealDate {
     super(...(args.length === 0 ? [Date.now()] : args));
   }
   static now() {
+    current.touch(EVERYTHING, true);
     return START_OF_TIME + current.clock.read();
   }
 };
 performance.now = () => Date.now() - START_OF_TIME;
 // The same numbers in each run.
 Math.random = () => {
+  current.touch(EVERYTHING, true);
   current.random = (current.random * 48271) % 2147483647;
   return current.random / 2147483647;
 };
@@ -182,6 +238,8 @@ globalThis[Symbol.for("purs-prove.explorer")] = {
     const id = run.add({ kind: "step", label: name, run: done });
     return () => run.remove(id);
   },
+  cell: () => current.cell(),
+  touch: (cell, writes) => current.touch(cell, writes),
   untilQuiet(done) {
     current.add({ kind: "quiet", label: "nothing else happens", run: done });
   },
@@ -196,22 +254,25 @@ globalThis[Symbol.for("purs-prove.explorer")] = {
     }
   },
   crash(process) {
-    current.pending = current.pending.filter((e) => e.context.process !== process);
+    current.touch(process.cell, true);
+    for (const e of current.pending) if (e.context.process === process) current.remove(e.id);
     for (const run of process.crashed.splice(0)) run();
   },
   choose(name, shown) {
     const labels = shown.map((s) => `${name}: ${s}`);
-    const taken = current.pick(labels);
+    current.touch(EVERYTHING, true);
+    const { taken } = current.pick(labels);
     current.story.push({ event: { label: labels[taken] } });
     return taken;
   },
   always(name, condition) {
+    current.touch(EVERYTHING, true);
     current.conditions.push({ name, condition });
   },
 };
 
-const runOnce = (test, given, expected, choose) => {
-  const run = (current = new Run(given, expected, choose));
+const runOnce = (test, given, { expected, skip, choose } = {}) => {
+  const run = (current = new Run(given, expected, skip, choose));
   const failed = (error) => () => run.end(`fails with "${message(error)}"`);
   const finished = (ok) => () => run.end(ok ? "" : "false");
   run.guard(test(failed)(finished));
@@ -224,7 +285,7 @@ const sample = (test, samples, random) => {
   // The choices that weren't the first one.
   const listed = (run) => ({ run, list: run.choices.flatMap(({ taken }, at) => (taken > 0 ? [{ at, taken }] : [])) });
   for (let i = 0; i < samples; i++) {
-    const found = runOnce(test, [], null, random);
+    const found = runOnce(test, [], { choose: random });
     if (found.outcome === "") continue;
     const best = shorten(listed(found), (detours) => {
       const given = [];
@@ -238,23 +299,28 @@ const sample = (test, samples, random) => {
 
 // Orders with the fewest detours come first, so that a failure is easy to follow.
 //
+// Unless `skip` is set, orders that make no difference are tried too. It needs all that
+// steps share to be watched (see watch.mjs).
+//
 // `test` takes what to do when it fails and when it ends with a Boolean, and returns
 // the effect that starts it.
-const search = (test, { limit, samples = 0, seed = 1 }) => {
+const search = (test, { limit, skip = false, samples = 0, seed = 1 }) => {
   quiet = process.getActiveResourcesInfo().length;
   const failed = (text) => ({ verdict: "failed", text });
+  let runs = 0;
   let orders = 0;
   const todo = [{ given: [], expected: [] }];
   for (const { given, expected } of todo) {
-    if (orders === limit) {
+    if (runs === limit) {
       const amount = count(orders, "order");
       if (samples === 0) return failed(`not finished: it holds in the first ${amount}, but there are more. Make it smaller, raise \`--orders\`, or try some of the others with \`--samples\``);
       const found = sample(test, samples, generator(seed));
       return found ? failed(found.shown()) : { verdict: "sampled", text: `${amount} and ${count(samples, "random run")}` };
     }
-    const { choices, outcome } = runOnce(test, given, expected);
-    orders++;
-    if (outcome !== "") return failed(current.shown());
+    const { choices, outcome } = runOnce(test, given, { expected, skip });
+    runs++;
+    if (outcome !== TRIED) orders++;
+    if (outcome !== "" && outcome !== TRIED) return failed(current.shown());
     const taken = choices.map((c) => c.taken);
     for (let i = given.length; i < choices.length; i++) {
       for (let other = 1; other < choices[i].count; other++) todo.push({ given: [...taken.slice(0, i), other], expected: choices });
