@@ -685,7 +685,11 @@ npm run benchmark
 `Test.Database` needs `initdb` and `postgres` on `PATH` (on Debian/Ubuntu these are in
 `/usr/lib/postgresql/<version>/bin`), and `Test.Turso` needs `sqld` (the libSQL server).
 Both tests are skipped without them, and start a server of their own in a temporary folder
-when present. CI requires both and runs on Node 22.15.0 and 26.
+when present.
+
+Automatic CI is temporarily paused for pushes and pull requests. You can run
+the [CI workflow](.github/workflows/ci.yml) manually from GitHub Actions.
+It requires both database comparisons and runs on Node 22.15.0 and 26.
 
 The [model manifest](cli/lean/manifest.json) records the Lean toolchain, modeled
 declarations, package versions, source and FFI hashes and directly compared functions.
