@@ -18,7 +18,7 @@ import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
 import Effect.Ref as Ref
 import Proof.Concurrent (everyOrder)
-import Proof.Turso (Batch, Table, Violation(..), batch, check, delete, deleteFrom, deleteReturning, from, insert, insertFrom, insertIfNew, insertIfNewFrom, insertIfNewFromReturning, insertIfNewReturning, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, referencesMaybe, rows, select, table, unique, uniqueMaybe, update, updateFrom, updateReturning, upsert, upsertFrom, upsertFromReturning, upsertReturning)
+import Proof.Turso (Batch, Table, Violation(..), batch, check, delete, deleteFrom, deleteFromReturning, deleteReturning, from, insert, insertFrom, insertFromReturning, insertIfNew, insertIfNewFrom, insertIfNewFromReturning, insertIfNewReturning, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, referencesMaybe, rows, select, table, unique, uniqueMaybe, update, updateFrom, updateFromReturning, updateReturning, upsert, upsertFrom, upsertFromReturning, upsertReturning)
 import Test.Explorer (explore)
 import Test.Report (equal, report, say)
 import Test.Turso.Cases (Case, Item, Line, Note, Statement(..), Tag, cases, end, items, lines, notes, startItems, startLines, startNotes, startTags, tags)
@@ -77,6 +77,7 @@ run i l tg nt = case _ of
   InsertTag row -> show <$> insert tg row
   InsertNote row -> show <$> insert nt row
   InsertLines n -> show <$> insertFrom l (linesFor n)
+  InsertLinesReturning n -> lines <$> insertFromReturning l (linesFor n)
   InsertLinesIfNew n -> show <$> insertIfNewFrom l (linesFor n)
   InsertLinesIfNewReturning n -> lines <$> insertIfNewFromReturning l (linesFor n)
   UpsertLines n -> show <$> upsertFrom l "lines.id" (linesFor n) \old excluded -> old { item = excluded.item, n = old.n + excluded.n }
@@ -87,10 +88,12 @@ run i l tg nt = case _ of
   SetItem id item -> show <$> update l (\r -> r.id == id) _ { item = item }
   BumpItemReturning id more -> items <$> updateReturning i (\r -> r.id == id) \r -> r { n = r.n + more }
   AddLines -> show <$> updateFrom (from l) i (\all r -> any (isOf r) all) \all r -> r { n = r.n + length (filter (isOf r) all) }
+  AddLinesReturning -> items <$> updateFromReturning (from l) i (\all r -> any (isOf r) all) \all r -> r { n = r.n + length (filter (isOf r) all) }
   DeleteItem id -> show <$> delete i (\r -> r.id == id)
   DeleteItemReturning id -> items <$> deleteReturning i (\r -> r.id == id)
   DeleteLines n -> show <$> delete l (\r -> r.n == n)
   DeleteLinesOf n -> show <$> deleteFrom (withN n) l \ids r -> elem r.item (map Just ids)
+  DeleteLinesOfReturning n -> lines <$> deleteFromReturning (withN n) l \ids r -> elem r.item (map Just ids)
   where
   isOf item line = line.item == Just item.id
   withN n = map _.id <<< filter (\r -> r.n == n) <$> from i

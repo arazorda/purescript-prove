@@ -45,7 +45,28 @@ attribute [grind cases] Data.Ordering.Ordering
   after : T0
   before : T1
   deriving Nonempty
+@[ext, grind ext] structure «{head, tail}» (T0 T1 : Type) where
+  head : T0
+  tail : T1
+  deriving Nonempty
+@[ext, grind ext] structure «{init, last}» (T0 T1 : Type) where
+  init : T0
+  last : T1
+  deriving Nonempty
 open Data.Maybe.Maybe Data.Ordering.Ordering
+
+-- Simplify guarded `Maybe` equalities (such as smart constructors) without splitting branches.
+section
+variable {A : Type} (c : Prop) [Decidable c] (e : Data.Maybe.Maybe A) (x y : A)
+@[simp] theorem js.ite_else_nothing_eq_just : ((if c then e else Nothing) = Just y) ↔ (c ∧ e = Just y) := by split <;> simp [*]
+@[simp] theorem js.ite_then_nothing_eq_just : ((if c then Nothing else e) = Just y) ↔ (¬c ∧ e = Just y) := by split <;> simp [*]
+@[simp] theorem js.just_eq_ite_else_nothing : (Just y = (if c then e else Nothing)) ↔ (c ∧ Just y = e) := by split <;> simp [*]
+@[simp] theorem js.just_eq_ite_then_nothing : (Just y = (if c then Nothing else e)) ↔ (¬c ∧ Just y = e) := by split <;> simp [*]
+@[simp] theorem js.ite_else_just_eq_nothing : ((if c then e else Just x) = Nothing) ↔ (c ∧ e = Nothing) := by split <;> simp [*]
+@[simp] theorem js.ite_then_just_eq_nothing : ((if c then Just x else e) = Nothing) ↔ (¬c ∧ e = Nothing) := by split <;> simp [*]
+@[simp] theorem js.nothing_eq_ite_else_just : (Nothing = (if c then e else Just x)) ↔ (c ∧ Nothing = e) := by split <;> simp [*]
+@[simp] theorem js.nothing_eq_ite_then_just : (Nothing = (if c then Just x else e)) ↔ (¬c ∧ Nothing = e) := by split <;> simp [*]
+end
 
 -- Numbers
 
@@ -308,6 +329,52 @@ decreasing_by all_goals (simp only [h, List.length_take, List.length_drop, List.
 @[simp, grind =] def Data.Array.unconsImpl {A B : Type} (empty : Unit → B) (next : A → List A → B) (xs : List A) : B := match xs with
   | [] => empty ()
   | x :: xs => next x xs
+@[simp, grind =] def Data.Array.uncons {A : Type} (xs : List A) : Data.Maybe.Maybe («{head, tail}» A (List A)) := match xs with
+  | [] => Nothing
+  | x :: xs => Just ⟨x, xs⟩
+@[simp, grind =] def Data.Array.init {A : Type} (xs : List A) : Data.Maybe.Maybe (List A) := match xs with
+  | [] => Nothing
+  | _ :: _ => Just xs.dropLast
+@[simp, grind =] def Data.Array.last {A : Type} (xs : List A) : Data.Maybe.Maybe A := js.maybe xs.getLast?
+@[simp, grind =] def Data.Array.unsnoc {A : Type} (xs : List A) : Data.Maybe.Maybe («{init, last}» (List A) A) := match xs with
+  | [] => Nothing
+  | x :: xs => Just ⟨(x :: xs).dropLast, (x :: xs).getLast (List.cons_ne_nil x xs)⟩
+theorem js.uncons_length {A : Type} {xs : List A} {r : «{head, tail}» A (List A)}
+    (h : Data.Array.uncons xs = Just r) : r.tail.length < xs.length := by
+  cases xs with
+  | nil => simp at h
+  | cons x xs => simp [Data.Array.uncons] at h; rw [← h]; simp
+theorem js.unsnoc_length {A : Type} {xs : List A} {r : «{init, last}» (List A) A}
+    (h : Data.Array.unsnoc xs = Just r) : r.init.length < xs.length := by
+  cases xs with
+  | nil => simp at h
+  | cons x xs => simp [Data.Array.unsnoc] at h; rw [← h]; simp
+theorem js.init_length {A : Type} {xs init : List A}
+    (h : Data.Array.init xs = Just init) : init.length < xs.length := by
+  cases xs with
+  | nil => simp at h
+  | cons x xs => simp [Data.Array.init] at h; rw [← h]; simp
+@[simp, grind =] theorem js.unsnoc_snoc {A : Type} (xs : List A) (x : A) :
+    Data.Array.unsnoc (xs ++ [x]) = Just ⟨xs, x⟩ := by
+  cases xs with
+  | nil => rfl
+  | cons y ys =>
+    have h1 : (y :: (ys ++ [x])).dropLast = y :: ys := by
+      simpa [List.cons_append] using List.dropLast_concat (l₁ := y :: ys) (b := x)
+    have h2 : (y :: (ys ++ [x])).getLast (List.cons_ne_nil y _) = x := by
+      simpa [List.cons_append] using List.getLast_concat (l := y :: ys) (a := x)
+    simp [Data.Array.unsnoc, h1, h2]
+@[simp, grind =] theorem js.init_snoc {A : Type} (xs : List A) (x : A) :
+    Data.Array.init (xs ++ [x]) = Just xs := by
+  cases xs with
+  | nil => rfl
+  | cons y ys =>
+    have h1 : (y :: (ys ++ [x])).dropLast = y :: ys := by
+      simpa [List.cons_append] using List.dropLast_concat (l₁ := y :: ys) (b := x)
+    simp [Data.Array.init, h1]
+@[simp, grind =] theorem js.last_snoc {A : Type} (xs : List A) (x : A) :
+    Data.Array.last (xs ++ [x]) = Just x := by
+  simp [Data.Array.last]
 @[simp, grind =] def Data.Array.range (i j : Int32) : List Int32 :=
   if i ≤ j then (List.range ((j.toInt - i.toInt).toNat + 1)).map (fun n : Nat => Int32.ofInt (i.toInt + n))
   else (List.range ((i.toInt - j.toInt).toNat + 1)).map (fun n : Nat => Int32.ofInt (i.toInt - n))
@@ -1196,12 +1263,13 @@ macro "ps_close" : tactic => `(tactic| first
   | ((fail_if_success ps_closed); ps_compute)
   | ps_quietly (simp_all [js.bind_handle, js.catch_handle, js.pure_handle, js.throw_handle, js.handle_same, js.handle_unit, js.handle_handle]; done)
   | ps_quietly (grind [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, js.div_toInt, js.mod_toInt, Int32.lt_iff_toInt_lt, Int32.le_iff_toInt_le])
+  | ps_quietly (simp_all <;> intros <;> grind [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, js.div_toInt, js.mod_toInt, Int32.lt_iff_toInt_lt, Int32.le_iff_toInt_le, Int32.toInt_add, Int32.toInt_sub, Int32.toInt_mul, Int.bmod])
   | ps_quietly ps_bounded
   | simp_all
   | skip)
 
 -- A match is the same without remembering what it looked at.
-macro "ps_plain" : tactic => `(tactic| ((repeat' first | split | (congr 1; funext _)); all_goals grind))
+macro "ps_plain" : tactic => `(tactic| ((repeat' first | split | (congr 1; funext _)); all_goals (first | rfl | grind only | grind)))
 
 -- Counting is seen as unsigned, because it comes round to its end from the other side when
 -- it wraps.
@@ -1213,10 +1281,79 @@ theorem js.toUInt32_toNat (q : Int32) : (q.toUInt32.toNat : Int) = q.toInt % 429
   simp only [Int.bmod]; omega
 theorem js.toUInt32_lt (p q : Int32) : (p.toUInt32.toNat < q.toUInt32.toNat) ↔ p.toInt % 4294967296 < q.toInt % 4294967296 := by
   rw [← js.toUInt32_toNat, ← js.toUInt32_toNat]; omega
+
+section Termination
+open Lean Meta Elab Tactic
+
+private def isUsedName (n : Name) : Bool :=
+  let chars := n.toString.toList
+  chars.take 4 == ['u', 's', 'e', 'd'] &&
+    let rest := chars.drop 4
+    !rest.isEmpty && rest.all Char.isDigit
+
+elab "ps_clear_used" : tactic => do
+  let mut g ← getMainGoal
+  let toClear ← g.withContext do
+    let lctx ← getLCtx
+    let mut ids : Array FVarId := #[]
+    for decl in lctx do
+      if decl.isImplementationDetail || decl.isLet then continue
+      if isUsedName decl.userName then
+        if ← isProp decl.type then
+          ids := ids.push decl.fvarId
+    return ids.reverse
+  for fv in toClear do
+    g ← g.tryClear fv
+  replaceMainGoal [g]
+
+elab "ps_clear_unrelated" : tactic => do
+  let mut g ← getMainGoal
+  let toClear ← g.withContext do
+    let target ← instantiateMVars (← g.getType)
+    let mut relevant : Std.HashSet FVarId := {}
+    for fv in (collectFVars {} target).fvarIds do
+      relevant := relevant.insert fv
+    let lctx ← getLCtx
+    let mut changed := true
+    while changed do
+      changed := false
+      for decl in lctx do
+        if decl.isLet && relevant.contains decl.fvarId then
+          let val ← instantiateMVars decl.value
+          for fv in (collectFVars {} val).fvarIds do
+            if !relevant.contains fv then
+              relevant := relevant.insert fv
+              changed := true
+    let mut ids : Array FVarId := #[]
+    for decl in lctx do
+      if decl.isImplementationDetail || decl.isLet then continue
+      if !(← isProp decl.type) then continue
+      let ty ← instantiateMVars decl.type
+      let mentionsRelevant := (collectFVars {} ty).fvarIds.any relevant.contains
+      if isUsedName decl.userName || !mentionsRelevant then
+        ids := ids.push decl.fvarId
+    return ids.reverse
+  for fv in toClear do
+    g ← g.tryClear fv
+  replaceMainGoal [g]
+
+elab "ps_briefly " t:tacticSeq : tactic => do
+  let before ← saveState
+  tryCatchRuntimeEx
+    (withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats / 16 }) do
+      Core.withCurrHeartbeats (evalTactic t))
+    fun _ => do
+      before.restore
+      throwError "failed"
+
+end Termination
+
 macro "ps_smaller" : tactic => `(tactic| first
-  | decreasing_tactic
-  | grind [js.toUInt32_lt, List.length_filter_le, js.filter_size]
-  | (simp_all <;> grind [js.toUInt32_lt, List.length_filter_le, js.filter_size]))
+  | ps_briefly (ps_clear_unrelated; grind only [js.toUInt32_lt, List.length_filter_le, js.filter_size, -> js.uncons_length, -> js.unsnoc_length, -> js.init_length])
+  | ps_briefly (ps_clear_unrelated; decreasing_tactic)
+  | ps_briefly (ps_clear_unrelated; grind [js.toUInt32_lt, List.length_filter_le, js.filter_size, -> js.uncons_length, -> js.unsnoc_length, -> js.init_length])
+  | ps_briefly (ps_clear_used; (first | decreasing_tactic | grind [js.toUInt32_lt, List.length_filter_le, js.filter_size, -> js.uncons_length, -> js.unsnoc_length, -> js.init_length]))
+  | ps_briefly (first | decreasing_tactic | grind [js.toUInt32_lt, List.length_filter_le, js.filter_size, -> js.uncons_length, -> js.unsnoc_length, -> js.init_length] | (simp_all <;> grind [js.toUInt32_lt, List.length_filter_le, js.filter_size, -> js.uncons_length, -> js.unsnoc_length, -> js.init_length])))
 -- Doesn't look at the other calls after one that isn't on something smaller.
 macro "ps_ends" : tactic => `(tactic| first | (all_goals ps_smaller) | fail "failed to prove termination")
 end «PS-»

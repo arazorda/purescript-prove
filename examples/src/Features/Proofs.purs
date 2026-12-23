@@ -2,11 +2,13 @@ module Features.Proofs where
 
 import Prelude
 
+import Data.Array as Array
 import Data.Either (Either(..))
 import Data.Function.Uncurried (mkFn0, runFn0)
 import Data.List (List(..), (:))
 import Data.Maybe (Maybe(..))
-import Features (Tree(..), barField, charDigit, classify, constantFn0, digitChar, greet, isOkStatus, largest, mirror, siblingLoops, vowel)
+import Data.String.CodeUnits as CodeUnits
+import Features (Price, Tree(..), applyDiscount, barField, boundedSub, charDigit, classify, collapseFoldedChars, constantFn0, digitChar, foldNotes, greet, isOkStatus, isValidPrice, largest, mirror, priceTetri, siblingLoops, stepNote, trimSpacesUnsnoc, vowel)
 import Proof (Theorem, by, holds, qed, theorem, (===), (==>))
 
 -- The tests also run these in JavaScript, so that a mistake in the translation
@@ -79,3 +81,51 @@ okStatuses code = theorem
 
 boundedSquare :: Int -> Theorem
 boundedSquare d = theorem (holds (d >= -3 && d <= 3) ==> holds (d * d < 10)) qed
+
+-- | Guarded `Maybe` smart constructors simplify automatically in `ps_close`.
+applyDiscountValid :: Int -> Price -> Theorem
+applyDiscountValid whole p = theorem
+  (applyDiscount whole === Just p ==> holds (isValidPrice p && priceTetri p > 0 && priceTetri p == whole * 100 - 1))
+  qed
+
+boundedSubNonNegative :: Int -> Int -> Int -> Theorem
+boundedSubNonNegative a b r = theorem
+  (boundedSub a b === Just r ==> holds (r >= 0 && r <= 1000000 && r == a - b))
+  qed
+
+-- | `Array.unsnoc` works smoothly in recursive helpers and concrete/symbolic proofs.
+unsnocSnocRoundTrip :: forall a. Array a -> a -> Theorem
+unsnocSnocRoundTrip xs x = theorem (Array.unsnoc (Array.snoc xs x) === Just { init: xs, last: x }) qed
+
+trimSpacesUnsnocExamples :: Boolean
+trimSpacesUnsnocExamples =
+  trimSpacesUnsnoc "  Very Good Plus (VG+)  " == "Very Good Plus (VG+)"
+    && trimSpacesUnsnoc "   " == ""
+
+trimSpacesUnsnocHold :: Theorem
+trimSpacesUnsnocHold = theorem (holds trimSpacesUnsnocExamples) qed
+
+-- | Large `Char` match helpers inside recursive functions don't break termination proofs.
+collapseFoldedExample :: Boolean
+collapseFoldedExample =
+  CodeUnits.fromCharArray (collapseFoldedChars (CodeUnits.toCharArray "ÉxÀ")) == "e-a"
+
+collapseFoldedExampleHolds :: Theorem
+collapseFoldedExampleHolds = theorem (holds collapseFoldedExample) qed
+
+-- | Earlier `by [...]` bindings don't pollute `decreasing_by ps_ends` for later recursive calls.
+stepNotePreservesValid :: Price -> Char -> Theorem
+stepNotePreservesValid acc c = theorem
+  (holds (isValidPrice acc) ==> holds (isValidPrice (stepNote acc c)))
+  qed
+
+foldNotesPreservesValid :: Array Char -> Price -> Theorem
+foldNotesPreservesValid chars acc = theorem
+  (holds (isValidPrice acc) ==> holds (isValidPrice (foldNotes acc chars)))
+  case Array.uncons chars of
+    Nothing -> qed
+    Just { head, tail } ->
+      by
+        [ stepNotePreservesValid acc head
+        , foldNotesPreservesValid tail (stepNote acc head)
+        ]

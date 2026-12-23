@@ -3,13 +3,14 @@ module Test.Turso.Checks where
 
 import Prelude
 
+import Data.Array (elem, filter, length)
 import Data.Either (Either(..), isRight)
 import Data.Maybe (Maybe(..), isJust)
 import Data.String (Pattern(..), contains)
 import Effect (Effect)
 import Effect.Class (liftEffect)
 import Proof.Concurrent (everyOrder)
-import Proof.Turso (Violation(..), batch, check, delete, deleteReturning, insert, insertIfNewFromReturning, insertIfNewReturning, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, references, rows, table, unique, update, updateReturning, upsert, upsertFrom, upsertFromReturning, upsertReturning)
+import Proof.Turso (Violation(..), batch, check, delete, deleteFromReturning, deleteReturning, from, insert, insertFromReturning, insertIfNewFromReturning, insertIfNewReturning, insertReturning, newDatabase, onDeleteCascade, onDeleteSetNull, references, rows, table, unique, update, updateFromReturning, updateReturning, upsert, upsertFrom, upsertFromReturning, upsertReturning)
 import Test.Explorer (explore)
 import Test.Report (equal, holds, report, test)
 
@@ -149,6 +150,44 @@ main = report do
       res <- batch db "del-then-fail" (delete parents (\p -> p.id == 1) *> insert parents { id: 1 } *> insert parents { id: 1 })
       cs <- liftEffect (rows children)
       pure (res == Left (Unique "p.id") && cs == [ { id: 10, pid: 1 } ])
+    equal text "checked" verdict
+
+  test "insertFromReturning, updateFromReturning, and deleteFromReturning return affected rows with subqueries" do
+    { verdict, text } <- explore options $ everyOrder do
+      db <- newDatabase
+      runs <- table db [ check "non_neg" (\r -> r.created >= 0 && r.skipped >= 0), unique "runs.id" _.id ]
+        [ { id: 1, created: 0, skipped: 0 } ]
+      products <- table db [ unique "products.id" _.id ]
+        [ { id: 10, runId: 1 } ]
+      res <- batch db "commit-chunk" ado
+        inserted <- insertFromReturning products (pure [ { id: 11, runId: 1 }, { id: 12, runId: 1 } ])
+        updated <- updateFromReturning
+          (length <<< filter (\p -> elem p.id [ 11, 12, 99 ]) <$> from products)
+          runs
+          (\_ r -> r.id == 1)
+          (\created r -> r { created = r.created + created, skipped = r.skipped + (3 - created) })
+        emptyUpdate <- updateFromReturning
+          (from products)
+          runs
+          (\_ r -> r.id == 999)
+          (\_ r -> r)
+        deleted <- deleteFromReturning
+          (map _.id <<< filter (\r -> r.created == 2) <$> from runs)
+          products
+          (\ids p -> elem p.runId ids && p.id == 10)
+        in { inserted, updated, emptyUpdate, deleted }
+      savedRuns <- liftEffect (rows runs)
+      savedProducts <- liftEffect (rows products)
+      pure
+        ( res == Right
+            { inserted: [ { id: 11, runId: 1 }, { id: 12, runId: 1 } ]
+            , updated: [ { id: 1, created: 2, skipped: 1 } ]
+            , emptyUpdate: []
+            , deleted: [ { id: 10, runId: 1 } ]
+            }
+            && savedRuns == [ { id: 1, created: 2, skipped: 1 } ]
+            && savedProducts == [ { id: 11, runId: 1 }, { id: 12, runId: 1 } ]
+        )
     equal text "checked" verdict
 
   test "delete actions start with the last one that was declared, as in SQLite" do

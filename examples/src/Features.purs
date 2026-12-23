@@ -1,15 +1,25 @@
 module Features
-  ( Tree(..) -- comment with ) inside export list
+  ( Price(..)
+  , Tree(..) -- comment with ) inside export list
+  , applyDiscount
   , barField
+  , boundedSub
   , charDigit
   , classify
+  , collapseFoldedChars
   , constantFn0
   , digitChar
+  , foldAsciiAccent
+  , foldNotes
   , greet
   , isOkStatus
+  , isValidPrice
   , largest
   , mirror
+  , priceTetri
   , siblingLoops
+  , stepNote
+  , trimSpacesUnsnoc
   , vowel
   ) -- comment between export list and where
   {- block comment before where -}
@@ -17,10 +27,12 @@ module Features
 
 import Prelude
 
+import Data.Array as Array
 import Data.Either (Either(..))
 import Data.Function.Uncurried (Fn0, mkFn0)
 import Data.List (List(..), (:))
 import Data.Maybe (Maybe(..))
+import Data.String.CodeUnits as CodeUnits
 
 -- | When its guards fail, a case falls through to the ones after it.
 classify :: Maybe Int -> Boolean -> String
@@ -110,3 +122,115 @@ isOkStatus = case _ of
   201 -> true
   204 -> true
   _ -> false
+
+newtype Price = Price Int
+
+derive newtype instance Eq Price
+
+isValidPrice :: Price -> Boolean
+isValidPrice (Price t) = t >= 0 && t <= 100000000
+
+priceTetri :: Price -> Int
+priceTetri (Price t) = t
+
+applyDiscount :: Int -> Maybe Price
+applyDiscount whole
+  | whole >= 1 && whole <= 1000000 = Just (Price (whole * 100 - 1))
+  | otherwise = Nothing
+
+boundedSub :: Int -> Int -> Maybe Int
+boundedSub a b
+  | a < 0 || a > 1000000 || b < 0 || b > 1000000 = Nothing
+  | a < b = Nothing
+  | otherwise = Just (a - b)
+
+trimSpacesUnsnoc :: String -> String
+trimSpacesUnsnoc = CodeUnits.fromCharArray <<< dropRight <<< dropLeft <<< CodeUnits.toCharArray
+  where
+  dropLeft xs = case Array.uncons xs of
+    Just { head: ' ', tail } -> dropLeft tail
+    _ -> xs
+  dropRight xs = case Array.unsnoc xs of
+    Just { init, last: ' ' } -> dropRight init
+    _ -> xs
+
+-- | A large `Char` match used inside a recursive function (regression for termination checking).
+foldAsciiAccent :: Char -> Maybe Char
+foldAsciiAccent = case _ of
+  'À' -> Just 'a'
+  'Á' -> Just 'a'
+  'Â' -> Just 'a'
+  'Ã' -> Just 'a'
+  'Ä' -> Just 'a'
+  'Å' -> Just 'a'
+  'Ç' -> Just 'c'
+  'È' -> Just 'e'
+  'É' -> Just 'e'
+  'Ê' -> Just 'e'
+  'Ë' -> Just 'e'
+  'Ì' -> Just 'i'
+  'Í' -> Just 'i'
+  'Î' -> Just 'i'
+  'Ï' -> Just 'i'
+  'Ñ' -> Just 'n'
+  'Ò' -> Just 'o'
+  'Ó' -> Just 'o'
+  'Ô' -> Just 'o'
+  'Õ' -> Just 'o'
+  'Ö' -> Just 'o'
+  'Ø' -> Just 'o'
+  'Ù' -> Just 'u'
+  'Ú' -> Just 'u'
+  'Û' -> Just 'u'
+  'Ü' -> Just 'u'
+  'Ý' -> Just 'y'
+  'à' -> Just 'a'
+  'á' -> Just 'a'
+  'â' -> Just 'a'
+  'ã' -> Just 'a'
+  'ä' -> Just 'a'
+  'å' -> Just 'a'
+  'ç' -> Just 'c'
+  'è' -> Just 'e'
+  'é' -> Just 'e'
+  'ê' -> Just 'e'
+  'ë' -> Just 'e'
+  'ì' -> Just 'i'
+  'í' -> Just 'i'
+  'î' -> Just 'i'
+  'ï' -> Just 'i'
+  'ñ' -> Just 'n'
+  'ò' -> Just 'o'
+  'ó' -> Just 'o'
+  'ô' -> Just 'o'
+  'õ' -> Just 'o'
+  'ö' -> Just 'o'
+  'ø' -> Just 'o'
+  'ù' -> Just 'u'
+  'ú' -> Just 'u'
+  'û' -> Just 'u'
+  'ü' -> Just 'u'
+  'ý' -> Just 'y'
+  'ÿ' -> Just 'y'
+  _ -> Nothing
+
+collapseFoldedChars :: Array Char -> Array Char
+collapseFoldedChars = go true []
+  where
+  go prevDash acc chars = case Array.uncons chars of
+    Nothing -> acc
+    Just { head, tail } -> case foldAsciiAccent head of
+      Just c -> go false (Array.snoc acc c) tail
+      Nothing ->
+        if prevDash then go true acc tail
+        else go true (Array.snoc acc '-') tail
+
+stepNote :: Price -> Char -> Price
+stepNote (Price acc) c = case foldAsciiAccent c of
+  Just _ -> if acc >= 0 && acc <= 99999999 then Price (acc + 1) else Price acc
+  Nothing -> Price acc
+
+foldNotes :: Price -> Array Char -> Price
+foldNotes acc chars = case Array.uncons chars of
+  Nothing -> acc
+  Just { head, tail } -> foldNotes (stepNote acc head) tail

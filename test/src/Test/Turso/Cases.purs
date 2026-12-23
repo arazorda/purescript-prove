@@ -36,6 +36,7 @@ data Statement
   | InsertNote Note
   -- One line for each item with this `n`.
   | InsertLines Int
+  | InsertLinesReturning Int
   | InsertLinesIfNew Int
   | InsertLinesIfNewReturning Int
   | UpsertLines Int
@@ -49,11 +50,13 @@ data Statement
   | BumpItemReturning Int Int
   -- To each item how many lines it has.
   | AddLines
+  | AddLinesReturning
   | DeleteItem Int
   | DeleteItemReturning Int
   | DeleteLines Int
   -- Of the items with this `n`.
   | DeleteLinesOf Int
+  | DeleteLinesOfReturning Int
 
 derive instance Generic Statement _
 
@@ -106,6 +109,7 @@ cases = do
       , InsertTag <$> tag
       , InsertNote <$> note
       , InsertLines <$> from1 4
+      , InsertLinesReturning <$> from1 4
       , InsertLinesIfNew <$> from1 4
       , InsertLinesIfNewReturning <$> from1 4
       , UpsertLines <$> from1 4
@@ -116,10 +120,12 @@ cases = do
       , SetItem <$> from1 3 <*> maybe' 5
       , BumpItemReturning <$> from1 4 <*> oneOf random [ 1, -1 ]
       , pure AddLines
+      , pure AddLinesReturning
       , DeleteItem <$> from1 4
       , DeleteItemReturning <$> from1 4
       , DeleteLines <$> from1 3
       , DeleteLinesOf <$> from1 4
+      , DeleteLinesOfReturning <$> from1 4
       ]
 
     some :: forall a. Int -> Effect a -> Effect (Array a)
@@ -137,10 +143,13 @@ reads = case _ of
   InsertItemReturning _ -> true
   InsertItemIfNewReturning _ -> true
   UpsertItemReturning _ _ -> true
+  InsertLinesReturning _ -> true
   InsertLinesIfNewReturning _ -> true
   UpsertLinesReturning _ -> true
   BumpItemReturning _ _ -> true
+  AddLinesReturning -> true
   DeleteItemReturning _ -> true
+  DeleteLinesOfReturning _ -> true
   _ -> false
 
 items :: Array Item -> String
