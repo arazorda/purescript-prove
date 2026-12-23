@@ -1,6 +1,6 @@
 {
   "toolchain": "leanprover/lean4:v4.37.1",
-  "digest": "fe850d4a6254a022b1a9f8547636ab0188a65ab39f1873a2b47e76e2a1a75b11",
+  "digest": "2667a8b02487d48ba4f0d366145ebb3e796d7bf0bfa7b9613626471dee7d83e4",
   "modules": {
     "Control.Applicative": {
       "package": "prelude-6.0.3",

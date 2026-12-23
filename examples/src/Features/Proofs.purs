@@ -8,7 +8,7 @@ import Data.Function.Uncurried (mkFn0, runFn0)
 import Data.List (List(..), (:))
 import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CodeUnits
-import Features (Price, Tree(..), applyDiscount, barField, boundedSub, charDigit, checkedAddPrice, classify, collapseFoldedChars, constantFn0, digitChar, foldNotes, greet, isOkStatus, isValidPrice, largest, mirror, priceTetri, siblingLoops, stepNote, sumPrices, trimSpacesUnsnoc, vowel)
+import Features (Price(..), Tree(..), applyDiscount, barField, boundedSub, charDigit, charDigitCode, checkedAddPrice, classify, collapseFoldedChars, constantFn0, digitChar, foldNotes, greet, isOkStatus, isValidPrice, largest, mirror, parseNatFrom, priceTetri, siblingLoops, stepNote, sumPrices, trimSpacesUnsnoc, vowel)
 import Proof (Theorem, by, holds, qed, theorem, (===), (==>))
 
 -- The tests also run these in JavaScript, so that a mistake in the translation
@@ -74,6 +74,16 @@ digitCharRoundTrip c = theorem
   (holds ('0' <= c && c <= '9') ==> (map digitChar (charDigit c) === Just c))
   qed
 
+charDigitCodeRoundTrip :: Int -> Theorem
+charDigitCodeRoundTrip d = theorem
+  (holds (d >= 0 && d < 10) ==> (charDigitCode (digitChar d) === Just (d + 0)))
+  qed
+
+digitCharCodeRoundTrip :: Char -> Theorem
+digitCharCodeRoundTrip c = theorem
+  (holds ('0' <= c && c <= '9') ==> (map digitChar (charDigitCode c) === Just c))
+  qed
+
 okStatuses :: Int -> Theorem
 okStatuses code = theorem
   (holds (code == 200 || code == 201 || code == 204) ==> holds (isOkStatus code))
@@ -108,6 +118,53 @@ checkedAddPriceValid :: Price -> Price -> Price -> Theorem
 checkedAddPriceValid a b total = theorem
   (checkedAddPrice a b === Just total ==> holds (isValidPrice total))
   qed
+
+-- | Checked bounded addition is associative when the left sum succeeds.
+checkedAddPriceAssociative :: Price -> Price -> Price -> Price -> Theorem
+checkedAddPriceAssociative a b c ab = theorem
+  ( checkedAddPrice a b === Just ab ==>
+      ( checkedAddPrice ab c === case checkedAddPrice b c of
+          Nothing -> Nothing
+          Just bc -> checkedAddPrice a bc
+      )
+  )
+  case a, b, c, ab of
+    Price _, Price _, Price _, Price _ -> qed
+
+-- | Bounded Euclidean `div`/`mod` + `*`/`+` identities (normalized with `+ 0` for `-0`).
+divModTen :: Int -> Theorem
+divModTen n = theorem
+  (holds (n >= 0 && n <= 1000000) ==> ((n / 10) * 10 + (n `mod` 10) === n + 0))
+  qed
+
+divModHundred :: Int -> Theorem
+divModHundred t = theorem
+  ( holds (t >= 0 && t <= 100000000) ==>
+      ((t / 100) * 100 + (((t `mod` 100) / 10) * 10 + ((t `mod` 100) `mod` 10)) === t + 0)
+  )
+  qed
+
+divMulExact :: Int -> Theorem
+divMulExact n = theorem
+  (holds (n >= 0 && n <= 1000000 && n `mod` 10 == 0) ==> ((n / 10) * 10 === n + 0))
+  qed
+
+-- | Structural `Array.uncons` recursion with `acc * 10 + d` splits cleanly over append.
+parseNatFromAppend :: Array Char -> Array Char -> Int -> Int -> Theorem
+parseNatFromAppend xs ys limit acc = theorem
+  ( parseNatFrom (xs <> ys) limit acc === case parseNatFrom xs limit acc of
+      Nothing -> Nothing
+      Just mid -> parseNatFrom ys limit mid
+  )
+  case Array.uncons xs of
+    Nothing -> qed
+    Just { head, tail } -> case charDigitCode head of
+      Nothing -> qed
+      Just d -> case acc < 0 || acc > limit of
+        true -> qed
+        false -> case acc * 10 + d > limit of
+          true -> qed
+          false -> by [ parseNatFromAppend tail ys limit (acc * 10 + d) ]
 
 -- | `Array.unsnoc` works smoothly in recursive helpers and concrete/symbolic proofs.
 unsnocSnocRoundTrip :: forall a. Array a -> a -> Theorem

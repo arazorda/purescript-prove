@@ -30,6 +30,60 @@ theorem js.mod_toInt (x y : JSInt) (h : y.toInt ≠ 0) :
   rw [Data.EuclideanRing.intMod, if_neg h]
   exact JSInt.int_ofInt (by omega) (by omega)
 
+theorem js.mod_toInt_all (x y : JSInt) :
+    (Data.EuclideanRing.intMod x y).toInt = if y.toInt = 0 then 0 else x.toInt % y.toInt := by
+  split
+  · next h => simp [Data.EuclideanRing.intMod, h]
+  · next h => exact js.mod_toInt x y h
+
+private theorem js.bmod_eq_of_emod_eq {a b : Int} {m : Nat} (h : a % m = b % m) :
+    a.bmod m = b.bmod m := by
+  simp only [Int.bmod, h]
+
+theorem js.bmod_id {a : Int} (lo : -2147483648 ≤ a) (hi : a ≤ 2147483647) :
+    a.bmod 4294967296 = a :=
+  Int.bmod_eq_of_le (by omega) (by omega)
+
+theorem js.add_toInt (x y : JSInt) :
+    (x + y).toInt = (x.toInt + y.toInt).bmod 4294967296 := by
+  simp only [JSInt.add, JSInt.int_word, Int32.toInt_add, JSInt.bits_int]
+  apply js.bmod_eq_of_emod_eq
+  rw [Int.add_emod, Int.bmod_emod, Int.bmod_emod, ← Int.add_emod]
+
+theorem js.sub_toInt (x y : JSInt) :
+    (x - y).toInt = (x.toInt - y.toInt).bmod 4294967296 := by
+  simp only [JSInt.sub, JSInt.int_word, Int32.toInt_sub, JSInt.bits_int]
+  apply js.bmod_eq_of_emod_eq
+  rw [Int.sub_emod, Int.bmod_emod, Int.bmod_emod, ← Int.sub_emod]
+
+theorem js.neg_toInt (x : JSInt) :
+    (-x).toInt = (-x.toInt).bmod 4294967296 := by
+  simp only [JSInt.neg, JSInt.int_word, Int32.toInt_neg, JSInt.bits_int]
+  apply js.bmod_eq_of_emod_eq
+  rw [← Int.zero_sub, Int.sub_emod, Int.bmod_emod, ← Int.sub_emod, Int.zero_sub]
+
+theorem js.mul_toInt (x y : JSInt)
+    (lo : -9007199254740992 ≤ x.toInt * y.toInt)
+    (hi : x.toInt * y.toInt ≤ 9007199254740992) :
+    (Data.Semiring.intMul x y).toInt = (x.toInt * y.toInt).bmod 4294967296 := by
+  have h : -9007199254740992 ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt ≤ 9007199254740992 := ⟨lo, hi⟩
+  simp only [Data.Semiring.intMul, h, and_self, ite_true, JSInt.int_word, Int32.toInt_mul, JSInt.bits_int]
+  apply js.bmod_eq_of_emod_eq
+  rw [Int.mul_emod, Int.bmod_emod, Int.bmod_emod, ← Int.mul_emod]
+
+theorem js.mul_eq_word (x y : JSInt) (w : Int32) :
+    Data.Semiring.intMul x y = JSInt.word w ↔ (Data.Semiring.intMul x y).toInt = w.toInt := by
+  simp only [Data.Semiring.intMul, JSInt.word.injEq, JSInt.int_word, Int32.toInt_inj]
+
+theorem js.word_eq_mul (w : Int32) (x y : JSInt) :
+    JSInt.word w = Data.Semiring.intMul x y ↔ w.toInt = (Data.Semiring.intMul x y).toInt := by
+  simp only [Data.Semiring.intMul, JSInt.word.injEq, JSInt.int_word, Int32.toInt_inj]
+
+theorem js.mul_eq_mul (x y u v : JSInt) :
+    Data.Semiring.intMul x y = Data.Semiring.intMul u v ↔
+      (Data.Semiring.intMul x y).toInt = (Data.Semiring.intMul u v).toInt := by
+  simp only [Data.Semiring.intMul, JSInt.word.injEq, JSInt.int_word, Int32.toInt_inj]
+
 -- Check the embedding over the whole array domain without constructing a
 -- list with billions of entries. The bound is JavaScript's maximum length.
 section ArrayBounds

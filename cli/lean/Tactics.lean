@@ -83,6 +83,52 @@ elab "ps_quietly " t:tacticSeq : tactic => do
 -- Lean keeps recursion on anything but a part of an argument from being written out.
 def js.isLoop (name : Name) : MetaM Bool := return js.isOurs name && (← getReducibilityStatus name) == .irreducible
 
+private def js.wasLocal : Name → Bool | .str _ s => s.contains '.' | _ => false
+
+private partial def js.goalMentions (pred : Name → MetaM Bool) : TacticM Bool := withMainContext do
+  let env ← getEnv
+  let mut visited : NameSet := {}
+  let mut queue : List Name := (← instantiateMVars (← getMainTarget)).getUsedConstants.toList
+  for decl in ← getLCtx do
+    if !decl.isImplementationDetail then
+      queue := (← instantiateMVars decl.type).getUsedConstants.toList ++ queue
+  while !queue.isEmpty do
+    match queue with
+    | [] => break
+    | name :: rest =>
+      queue := rest
+      if visited.contains name then continue
+      visited := visited.insert name
+      if ← pred name then return true
+      if js.isOurs name then
+        if let some info := env.find? name then
+          if let some val := info.value? then
+            for next in val.getUsedConstants do
+              if !visited.contains next then
+                queue := next :: queue
+  return false
+
+elab "ps_has_loop" : tactic => do
+  unless ← js.goalMentions (fun n => do
+      if !(js.isOurs n) then return false
+      if !(js.wasLocal n || (← js.isLoop n)) then return false
+      return (← getFunIndInfo? (cases := false) (unfolding := false) n).isSome) do
+    throwError "no loop"
+
+elab "ps_has_irred_loop" : tactic => do
+  unless ← js.goalMentions js.isLoop do
+    throwError "no loop"
+
+elab "ps_has_effect" : tactic => do
+  unless ← js.goalMentions fun n =>
+      return n == ``js.bind || n == ``js.catch || n == ``js.handle || n == ``Effect.Aff._liftEffect do
+    throwError "no effect"
+
+elab "ps_has_div_mul" : tactic => do
+  unless ← js.goalMentions fun n =>
+      return n == ``Data.EuclideanRing.intDiv || n == ``Data.EuclideanRing.intMod || n == ``Data.Semiring.intMul do
+    throwError "no div/mul"
+
 -- What writes out the loops in an expression, and the loops in those.
 partial def js.loops (found : Array Name) (e : Expr) : MetaM (Array Name) := do
   let env ← getEnv
@@ -135,9 +181,15 @@ elab "ps_loop" : tactic => withMainContext do
 
 -- Writes out loops for as long as there are any. A hundred rounds take a few percent of the
 -- steps that it gets, so what runs out of them most likely goes on forever.
-elab "ps_compute" : tactic =>
-  withTheReader Core.Context (fun context => { context with maxHeartbeats := context.maxHeartbeats / 4 }) do
-    evalTactic (← `(tactic| ps_quietly ((try simp_all); (repeat ps_unfold); first | done | ps_same | grind)))
+elab "ps_compute" : tactic => do
+  let before ← saveState
+  tryCatchRuntimeEx
+    (Core.withCurrHeartbeats do
+      withTheReader Core.Context (fun context => { context with maxHeartbeats := context.maxHeartbeats / 4 }) do
+        evalTactic (← `(tactic| (try simp_all); (repeat ps_unfold); first | done | ps_same | grind)))
+    fun _ => do
+      before.restore
+      throwError "failed"
 
 -- Splits small bounded `Int` / `Char` ranges and finite equality disjunctions automatically.
 def js.int32_cases (lo : Int) : Nat → (Int32 → Prop) → Prop
@@ -447,10 +499,16 @@ private partial def splitBounded (budgetRef : IO.Ref Nat) : TacticM Unit := do
   let _ ← cur.applyConst ``True.intro
   setGoals []
 
-elab "ps_bounded" : tactic =>
-  withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats / 4 }) do
-    let budgetRef ← IO.mkRef maxBoundedCases
-    splitBounded budgetRef
+elab "ps_bounded" : tactic => do
+  let before ← saveState
+  tryCatchRuntimeEx
+    (Core.withCurrHeartbeats do
+      withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats / 4 }) do
+        let budgetRef ← IO.mkRef maxBoundedCases
+        splitBounded budgetRef)
+    fun _ => do
+      before.restore
+      throwError "failed"
 -- Only enumerate signed words after separately proving both exceptional cases.
 elab "ps_split_int" : tactic => withMainContext do
   for decl in ← getLCtx do
@@ -478,15 +536,21 @@ macro "ps_close" : tactic => `(tactic| (try ps_array_sizes) <;> first
   | (ps_closed; ps_compute)
   | ps_quietly ps_step
   | grind
-  | ps_quietly (grind [Int32.toInt_add, Int32.toInt_sub, Int.bmod])
   | decide +kernel
-  | ps_quietly ((try simp); ps_loop <;> grind)
-  | ps_quietly (simp_all <;> grind)
-  | ((fail_if_success ps_closed); ps_compute)
-  | ps_quietly (simp_all [js.bind_handle, js.catch_handle, js.pure_handle, js.throw_handle, js.handle_same, js.handle_unit, js.handle_handle]; done)
+  | ps_quietly (ps_has_loop; (try simp); ps_loop <;> grind)
+  | ps_quietly (
+      simp_all [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, - Data.Semiring.intMul, ← Int32.toInt_inj, js.mul_eq_word, js.word_eq_mul, js.mul_eq_mul] <;>
+      intros <;>
+      first
+        | grind
+        | grind (ring := false) [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, - Data.Semiring.intMul, - JSInt.bits_congr, Int32.toInt_add, Int32.toInt_sub, Int32.toInt_neg, Int32.toInt_inj, js.bmod_id, js.mul_toInt, js.mod_toInt_all]
+        | grind [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, - Data.Semiring.intMul, js.div_toInt, js.mod_toInt_all, Int32.lt_iff_toInt_lt, Int32.le_iff_toInt_le, Int32.toInt_add, Int32.toInt_sub, Int32.toInt_mul, Int.bmod])
+  | ps_quietly (grind [Int32.toInt_add, Int32.toInt_sub, Int.bmod])
+  | ps_quietly (ps_has_div_mul; simp_all <;> grind)
+  | ((fail_if_success ps_closed); ps_has_irred_loop; ps_compute)
+  | ps_quietly (ps_has_effect; simp_all [js.bind_handle, js.catch_handle, js.pure_handle, js.throw_handle, js.handle_same, js.handle_unit, js.handle_handle]; done)
   | ps_quietly (grind [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, js.div_toInt, js.mod_toInt, Int32.lt_iff_toInt_lt, Int32.le_iff_toInt_le])
-  | ps_quietly (simp_all <;> intros <;> grind [- Data.EuclideanRing.intDiv, - Data.EuclideanRing.intMod, js.div_toInt, js.mod_toInt, Int32.lt_iff_toInt_lt, Int32.le_iff_toInt_le, Int32.toInt_add, Int32.toInt_sub, Int32.toInt_mul, Int.bmod])
-  | ps_quietly (ps_split_int <;> first | (simp [-JSInt.le, -JSInt.lt, ge_iff_le, gt_iff_lt, JSInt.word_le, JSInt.word_lt]; ps_bounded) | decide +kernel | (simp_all <;> grind) | ps_compute)
+  | ps_quietly (ps_split_int <;> first | ps_same | (intros; ps_same) | decide +kernel | grind | (ps_closed; ps_has_irred_loop; ps_compute) | ((fail_if_success ps_closed); first | ps_bounded | (simp [-JSInt.le, -JSInt.lt, ge_iff_le, gt_iff_lt, JSInt.word_le, JSInt.word_lt]; ps_bounded) | (simp_all <;> grind) | (ps_has_irred_loop; ps_compute)))
   | ps_quietly ps_bounded
   | simp_all
   | skip)
@@ -563,8 +627,9 @@ elab "ps_clear_unrelated" : tactic => do
 elab "ps_briefly " t:tacticSeq : tactic => do
   let before ← saveState
   tryCatchRuntimeEx
-    (withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats / 16 }) do
-      Core.withCurrHeartbeats (evalTactic t))
+    (Core.withCurrHeartbeats do
+      withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats / 16 }) do
+        evalTactic t)
     fun _ => do
       before.restore
       throwError "failed"

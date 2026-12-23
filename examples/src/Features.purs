@@ -5,6 +5,7 @@ module Features
   , barField
   , boundedSub
   , charDigit
+  , charDigitCode
   , checkedAddPrice
   , classify
   , collapseFoldedChars
@@ -17,6 +18,7 @@ module Features
   , isValidPrice
   , largest
   , mirror
+  , parseNatFrom
   , priceTetri
   , siblingLoops
   , stepNote
@@ -30,6 +32,7 @@ module Features
 import Prelude
 
 import Data.Array as Array
+import Data.Char as Char
 import Data.Either (Either(..))
 import Data.Function.Uncurried (Fn0, mkFn0)
 import Data.List (List(..), (:))
@@ -117,6 +120,27 @@ charDigit = case _ of
   '8' -> Just 8
   '9' -> Just 9
   _ -> Nothing
+
+charDigitCode :: Char -> Maybe Int
+charDigitCode c =
+  let
+    code = Char.toCharCode c
+  in
+    if code >= 48 && code <= 57 then Just (code - 48) else Nothing
+
+parseNatFrom :: Array Char -> Int -> Int -> Maybe Int
+parseNatFrom chars limit acc = case Array.uncons chars of
+  Nothing -> Just acc
+  Just { head, tail } -> case charDigitCode head of
+    Nothing -> Nothing
+    Just d ->
+      if acc < 0 || acc > limit then
+        Nothing
+      else
+        let
+          next = acc * 10 + d
+        in
+          if next > limit then Nothing else parseNatFrom tail limit next
 
 isOkStatus :: Int -> Boolean
 isOkStatus = case _ of

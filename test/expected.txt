@@ -42,7 +42,9 @@ Bogus.Hygiene.wrong theorem failed unproved
 Bogus.Hygiene.wrongGeneral theorem failed unproved
 Bogus.Ints.bigProduct theorem failed unproved
 Bogus.Ints.boundedOffByOne theorem failed unproved
+Bogus.Ints.charDigitCodeNegZero theorem failed unproved
 Bogus.Ints.charRangeOffByOne theorem failed unproved
+Bogus.Ints.divModTenNegZero theorem failed unproved
 Bogus.Ints.divWraps theorem failed unproved
 Bogus.Ints.nextIsBigger theorem failed unproved
 Bogus.Ints.smartCtorBogus theorem failed unproved

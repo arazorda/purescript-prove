@@ -36,7 +36,7 @@ def toInt : JSInt → Int
   | wide n _ => n
 
 @[simp, grind =] def toUInt32 (x : JSInt) := x.bits.toUInt32
-def ofNat (n : Nat) := word (Int32.ofNat n)
+@[simp, grind =] def ofNat (n : Nat) := word (Int32.ofNat n)
 @[simp] def ofInt (n : Int) : JSInt :=
   if h : (-4294967295 ≤ n ∧ n < -2147483648) ∨ (2147483648 ≤ n ∧ n ≤ 4294967295) then
     wide n h
@@ -62,11 +62,12 @@ instance : BEq JSInt := ⟨fun x y => decide (x.toInt = y.toInt)⟩
 @[simp, grind =] theorem le (x y : JSInt) : x ≤ y ↔ x.toInt ≤ y.toInt := Iff.rfl
 @[simp, grind =] theorem eq (x y : JSInt) : (x == y) = decide (x.toInt = y.toInt) := rfl
 @[simp, grind =] theorem bits_nat (n : Nat) : (ofNat n).bits = Int32.ofNat n := rfl
+@[simp, grind =] theorem int_nat (n : Nat) : (ofNat n).toInt = (Int32.ofNat n).toInt := rfl
 
 @[simp, grind =] theorem bits_word (n : Int32) : (word n).bits = n := rfl
 @[simp, grind =] theorem int_word (n : Int32) : (word n).toInt = n.toInt := rfl
-@[simp] theorem bits_zero : negZero.bits = 0 := rfl
-@[simp] theorem int_zero : negZero.toInt = 0 := rfl
+@[simp, grind =] theorem bits_zero : negZero.bits = 0 := rfl
+@[simp, grind =] theorem int_zero : negZero.toInt = 0 := rfl
 @[simp, grind =] theorem bits_wide (n : Int) (h) : (wide n h).bits = Int32.ofInt n := rfl
 @[simp, grind =] theorem int_wide (n : Int) (h) : (wide n h).toInt = n := rfl
 @[simp] theorem bits_ofInt (n : Int) : (ofInt n).bits = Int32.ofInt n := by
@@ -83,7 +84,7 @@ theorem int_ofInt {n : Int} (lo : -4294967295 ≤ n) (hi : n ≤ 4294967295) :
   simp [ofSize, -ofInt, Int.bmod]
 
 @[simp, grind =] theorem num (n : Nat) : (OfNat.ofNat n : JSInt) = word (Int32.ofNat n) := rfl
-@[simp] theorem neg (x : JSInt) : -x = word (-x.bits) := rfl
+@[simp, grind =] theorem neg (x : JSInt) : -x = word (-x.bits) := rfl
 @[simp, grind =] theorem bits_int (x : JSInt) : x.bits.toInt = x.toInt.bmod 4294967296 := by
   cases x with
   | word n => simp
@@ -409,6 +410,25 @@ def js.initEnd (n : Nat) : Nat :=
   | x :: tail =>
     if js.lastFits tail.length then Just ⟨(x :: tail).dropLast, (x :: tail).getLast (List.cons_ne_nil x tail)⟩
     else Nothing
+@[grind →] theorem js.uncons_eq_just {A : Type} {xs : List A} {r : «{head, tail}» A (List A)}
+    (h : Data.Array.uncons xs = Just r) : xs = r.head :: r.tail := by
+  cases xs with
+  | nil => simp at h
+  | cons x xs => simp at h; rw [← h]
+@[grind →] theorem js.uncons_eq_nothing {A : Type} {xs : List A}
+    (h : Data.Array.uncons xs = Nothing) : xs = [] := by
+  cases xs with
+  | nil => rfl
+  | cons _ _ => simp at h
+@[grind →] theorem js.unsnoc_eq_just {A : Type} {xs : List A} {r : «{init, last}» (List A) A}
+    (h : Data.Array.unsnoc xs = Just r) : xs = r.init ++ [r.last] := by
+  cases xs with
+  | nil => simp at h
+  | cons x tail =>
+    simp [Data.Array.unsnoc] at h
+    rcases h with ⟨_, hr⟩
+    rw [← hr]
+    exact (List.dropLast_concat_getLast (List.cons_ne_nil x tail)).symm
 theorem js.uncons_length {A : Type} {xs : List A} {r : «{head, tail}» A (List A)}
     (h : Data.Array.uncons xs = Just r) : r.tail.length < xs.length := by
   cases xs with
