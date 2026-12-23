@@ -5,6 +5,7 @@ module Features
   , barField
   , boundedSub
   , charDigit
+  , checkedAddPrice
   , classify
   , collapseFoldedChars
   , constantFn0
@@ -19,6 +20,7 @@ module Features
   , priceTetri
   , siblingLoops
   , stepNote
+  , sumPrices
   , trimSpacesUnsnoc
   , vowel
   ) -- comment between export list and where
@@ -143,6 +145,20 @@ boundedSub a b
   | a < 0 || a > 1000000 || b < 0 || b > 1000000 = Nothing
   | a < b = Nothing
   | otherwise = Just (a - b)
+
+checkedAddPrice :: Price -> Price -> Maybe Price
+checkedAddPrice (Price a) (Price b) =
+  if a >= 0 && a <= 100000000 && b >= 0 && b <= 100000000 && a <= 100000000 - b then
+    Just (Price (a + b))
+  else
+    Nothing
+
+sumPrices :: Array Price -> Maybe Price
+sumPrices xs = case Array.uncons xs of
+  Nothing -> Just (Price 0)
+  Just { head, tail } -> case sumPrices tail of
+    Nothing -> Nothing
+    Just rest -> checkedAddPrice head rest
 
 trimSpacesUnsnoc :: String -> String
 trimSpacesUnsnoc = CodeUnits.fromCharArray <<< dropRight <<< dropLeft <<< CodeUnits.toCharArray

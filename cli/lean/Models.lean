@@ -1269,7 +1269,7 @@ macro "ps_close" : tactic => `(tactic| first
   | skip)
 
 -- A match is the same without remembering what it looked at.
-macro "ps_plain" : tactic => `(tactic| ((repeat' first | split | (congr 1; funext _)); all_goals (first | rfl | grind only | grind)))
+macro "ps_plain" : tactic => `(tactic| ((repeat' first | split | (congr 1; funext _)); all_goals (first | (with_reducible rfl) | grind only | grind)))
 
 -- Counting is seen as unsigned, because it comes round to its end from the other side when
 -- it wraps.

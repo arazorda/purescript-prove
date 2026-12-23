@@ -8,7 +8,7 @@ import Data.Function.Uncurried (mkFn0, runFn0)
 import Data.List (List(..), (:))
 import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CodeUnits
-import Features (Price, Tree(..), applyDiscount, barField, boundedSub, charDigit, classify, collapseFoldedChars, constantFn0, digitChar, foldNotes, greet, isOkStatus, isValidPrice, largest, mirror, priceTetri, siblingLoops, stepNote, trimSpacesUnsnoc, vowel)
+import Features (Price, Tree(..), applyDiscount, barField, boundedSub, charDigit, checkedAddPrice, classify, collapseFoldedChars, constantFn0, digitChar, foldNotes, greet, isOkStatus, isValidPrice, largest, mirror, priceTetri, siblingLoops, stepNote, sumPrices, trimSpacesUnsnoc, vowel)
 import Proof (Theorem, by, holds, qed, theorem, (===), (==>))
 
 -- The tests also run these in JavaScript, so that a mistake in the translation
@@ -91,6 +91,22 @@ applyDiscountValid whole p = theorem
 boundedSubNonNegative :: Int -> Int -> Int -> Theorem
 boundedSubNonNegative a b r = theorem
   (boundedSub a b === Just r ==> holds (r >= 0 && r <= 1000000 && r == a - b))
+  qed
+
+-- | Regression for `ps_plain`: off-diagonal branches like `Just (Price 0) = checkedAddPrice head rest`
+-- | must not trigger `maxRecDepth` inside `rfl`.
+sumPricesValid :: Array Price -> Price -> Theorem
+sumPricesValid xs total = theorem
+  (sumPrices xs === Just total ==> holds (isValidPrice total))
+  case Array.uncons xs of
+    Nothing -> qed
+    Just { head, tail } -> case sumPrices tail of
+      Nothing -> qed
+      Just rest -> by [ sumPricesValid tail rest, checkedAddPriceValid head rest total ]
+
+checkedAddPriceValid :: Price -> Price -> Price -> Theorem
+checkedAddPriceValid a b total = theorem
+  (checkedAddPrice a b === Just total ==> holds (isValidPrice total))
   qed
 
 -- | `Array.unsnoc` works smoothly in recursive helpers and concrete/symbolic proofs.
