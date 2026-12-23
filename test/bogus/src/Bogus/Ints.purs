@@ -2,6 +2,7 @@ module Bogus.Ints where
 
 import Prelude
 
+import Data.Maybe (Maybe(..))
 import Proof (Theorem, holds, qed, theorem, (===), (==>))
 
 -- | False for the largest Int.
@@ -29,3 +30,9 @@ statusDisjunctionBogus code = theorem
 -- | False at c = '9': bounded Char splitting must reject off-by-one claims.
 charRangeOffByOne :: Char -> Theorem
 charRangeOffByOne c = theorem (holds ('0' <= c && c <= '9') ==> holds (c < '9')) qed
+
+-- | False at x = 1: guarded Maybe simplification must not over-approximate bounds.
+smartCtorBogus :: Int -> Int -> Theorem
+smartCtorBogus x y = theorem
+  ((if x >= 1 && x <= 100 then Just (x * 10 - 1) else Nothing) === Just y ==> holds (y >= 10))
+  qed

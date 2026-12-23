@@ -33,17 +33,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Cache node_modules
-        id: cache-node-modules
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
-
-      - name: Install npm dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
       - name: Cache local binaries (purs, sqld)
         uses: actions/cache@v5
         with:
@@ -86,6 +75,17 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-spago-${{ env.SPAGO_VERSION }}-${{ hashFiles('spago.yaml', 'spago.lock', '**/spago.yaml') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-spago-${{ env.SPAGO_VERSION }}-
+
+      - name: Cache node_modules
+        id: cache-node-modules
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
+
+      - name: Install npm dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
 
       - name: Cache elan and Lean toolchain
         uses: actions/cache@v5

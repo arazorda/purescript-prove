@@ -69,6 +69,10 @@ const functions = {
   "Data.Array.findIndex": [isSmall, ints, maybe(int)],
   "Data.Array.findLastIndex": [isSmall, ints, maybe(int)],
   "Data.Array.findMap": [halves, ints, maybe(int)],
+  "Data.Array.uncons": [ints, maybe(record({ head: int, tail: ints }))],
+  "Data.Array.init": [ints, maybe(ints)],
+  "Data.Array.last": [ints, maybe(int)],
+  "Data.Array.unsnoc": [ints, maybe(record({ init: ints, last: int }))],
   "Data.Array.range": [small, small, ints],
   "Data.Array.replicate": [small, int, ints],
   "Data.Array.slice": [small, small, ints, ints],
@@ -121,6 +125,8 @@ instance {A : Type} [Text A] : Text (List A) := ⟨fun xs => "[" ++ ", ".interca
 instance {A : Type} [Text A] : Text («PS-».Data.Maybe.Maybe A) := ⟨fun | .Nothing => "Nothing" | .Just x => "Just " ++ text x⟩
 instance {A B : Type} [Text A] [Text B] : Text («PS-».«{no, yes}» A B) := ⟨fun x => text x.no ++ " & " ++ text x.yes⟩
 instance {A B : Type} [Text A] [Text B] : Text («PS-».«{after, before}» A B) := ⟨fun x => text x.after ++ " & " ++ text x.before⟩
+instance {A B : Type} [Text A] [Text B] : Text («PS-».«{head, tail}» A B) := ⟨fun x => text x.head ++ " & " ++ text x.tail⟩
+instance {A B : Type} [Text A] [Text B] : Text («PS-».«{init, last}» A B) := ⟨fun x => text x.init ++ " & " ++ text x.last⟩
 def items {A : Type} : «PS-».Data.List.Types.List A → List A | .Nil => [] | .Cons x xs => x :: items xs
 instance {A : Type} [Text A] : Text («PS-».Data.List.Types.List A) := ⟨fun xs => text (items xs)⟩`;
 

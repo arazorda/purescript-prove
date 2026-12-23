@@ -108,6 +108,7 @@ sql = case _ of
   InsertTag row -> tag row
   InsertNote row -> note row
   InsertLines n -> linesFor n
+  InsertLinesReturning n -> linesFor n <> " returning id, item, n"
   InsertLinesIfNew n -> linesFor n <> ifNew
   InsertLinesIfNewReturning n -> linesFor n <> ifNew <> " returning id, item, n"
   UpsertLines n -> linesFor n <> " on conflict (id) do update set item = excluded.item, n = lines.n + excluded.n"
@@ -118,10 +119,12 @@ sql = case _ of
   SetItem id to -> "update lines set item = " <> nullable to <> " where id = " <> show id
   BumpItemReturning id more -> "update items set n = n + " <> show more <> " where id = " <> show id <> " returning id, u, v, n"
   AddLines -> "update items set n = n + (select count(*) from lines where item = items.id) where id in (select item from lines)"
+  AddLinesReturning -> "update items set n = n + (select count(*) from lines where item = items.id) where id in (select item from lines) returning id, u, v, n"
   DeleteItem id -> "delete from items where id = " <> show id
   DeleteItemReturning id -> "delete from items where id = " <> show id <> " returning id, u, v, n"
   DeleteLines n -> "delete from lines where n = " <> show n
   DeleteLinesOf n -> "delete from lines where item in (select id from items where n = " <> show n <> ")"
+  DeleteLinesOfReturning n -> "delete from lines where item in (select id from items where n = " <> show n <> ") returning id, item, n"
   where
   ifNew = " on conflict do nothing"
   nullable = maybe "null" show
