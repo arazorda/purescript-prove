@@ -109,7 +109,7 @@ main = report $ test "leaving out orders that make no difference changes no outc
       equal about every.verdict some.verdict
       if every.verdict == "failed" then pure { all: 0, some: 0 }
       else do
-        equal about Set.empty (Set.difference every.ends some.ends)
+        equal about every.ends some.ends
         pure { all: every.orders, some: some.orders }
   let
     compared = length (filter (\r -> r.all > 0) results)

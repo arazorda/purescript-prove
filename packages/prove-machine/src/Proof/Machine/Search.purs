@@ -4,14 +4,14 @@
 -- |
 -- | Machines with too many states are tried in part. States it hasn't gone on from are then
 -- | treated as if nothing was known about them, so what it finds is still right.
-module Proof.Machine.Search (Machine, Result, Rule(..), Settings, canonicalize, changes, disagreement, search) where
+module Proof.Machine.Search (Machine, Result, Rule(..), Settings, canonicalize, changes, disagreement, search, findTrace, Trace, Transition) where
 
 import Prelude
 
 import Control.Alt ((<|>))
 import Control.Monad.Rec.Class (Step(..), tailRecM)
 import Control.Monad.ST.Global (Global, toEffect)
-import Data.Array (all, any, catMaybes, deleteAt, drop, dropWhile, filter, find, findMap, head, index, length, mapMaybe, mapWithIndex, null, take)
+import Data.Array (all, any, catMaybes, deleteAt, drop, dropWhile, filter, find, findMap, head, index, length, mapMaybe, mapWithIndex, null, take, takeWhile)
 import Data.Array.ST (STArray)
 import Data.Array.ST as STArray
 import Data.Either (Either(..))
@@ -25,6 +25,7 @@ import Data.String.CodeUnits as CodeUnits
 import Data.Traversable (mapAccumL, traverse)
 import Effect (Effect, foreachE)
 import Effect.Exception (message, throw, throwException, try)
+import Effect.Unsafe (unsafePerformEffect)
 import Effect.Ref as Ref
 import Proof.Machine.Forever (at, lasso)
 import Proof.Machine.Forever as Forever
@@ -63,53 +64,120 @@ data Rule state action
 type Settings = { limit :: Int, samples :: Int, seed :: Int }
 
 -- | The verdict is "checked", "sampled" or "failed".
-type Result = { verdict :: String, text :: String }
+type Result = { verdict :: String, text :: String, reason :: String, discovered :: Int, expanded :: Int }
 
 -- | A state, and the step that first led to it. Those it starts in have none.
 type Seen state = { state :: state, back :: Maybe Forever.Step }
 
-data Line = Took Int | Note String
+-- | A single transition from one state to another via an action.
+type Transition state action =
+  { from :: state
+  , action :: action
+  , to :: state
+  }
 
-type Broken = { why :: String, lines :: Array Line }
+-- | A failing counterexample path from a start state, optionally ending in a
+-- | repeating liveness cycle (lasso).
+type Trace state action =
+  { reason :: String
+  , start :: state
+  , steps :: Array (Transition state action)
+  , cycle :: Maybe (Array (Transition state action))
+  }
+
+data Line state = Took Int state | Note String | Again
+
+type Broken state = { why :: String, start :: state, lines :: Array (Line state) }
 
 -- | How far a random run goes.
 longest :: Int
 longest = 300
 
 search :: forall state action. Ord state => Show state => Show action => Machine state action -> Array (Rule state action) -> Settings -> Effect Result
-search machine rules { limit, samples, seed } = do
+search machine rules settings = _.result <$> runSearch show show machine rules settings
+
+-- | The same traversal as search. An unreachable goal has no single
+-- | counterexample path, so canReach doesn't participate here.
+findTrace :: forall state action. Ord state => Machine state action -> Array (Rule state action) -> Int -> Either String (Maybe (Trace state action))
+findTrace machine rules limit = unsafePerformEffect do
+  { result, failure } <- runSearch (const "") (const "") machine (filter isTraceable rules) { limit, samples: 0, seed: 1 }
+  pure case failure of
+    Nothing | result.reason == "limit" -> Left result.text
+    _ -> Right (map trace failure)
+  where
+  isTraceable (CanReach _ _) = false
+  isTraceable _ = true
+  trace { why, start, lines } =
+    let
+      step from = case _ of
+        Took action to -> { accum: to, value: Just { from, action: at machine.actions action, to } }
+        _ -> { accum: from, value: Nothing }
+      prefix = takeWhile (not <<< again) lines
+      path = mapAccumL step start prefix
+      rest = drop (length prefix) lines
+      cycle = if null rest then Nothing else Just (catMaybes (mapAccumL step path.accum rest).value)
+    in
+      { reason: why, start, steps: catMaybes path.value, cycle }
+  again Again = true
+  again _ = false
+
+runSearch :: forall state action. Ord state => (state -> String) -> (action -> String) -> Machine state action -> Array (Rule state action) -> Settings -> Effect { result :: Result, failure :: Maybe (Broken state) }
+runSearch showState showAction machine rules { limit, samples, seed } = do
   -- The `CanReach` rules that haven't come up yet, in any run.
   goals <- Ref.new $ rules # mapMaybe case _ of
     CanReach name holds -> Just { name, holds }
     _ -> Nothing
-  tried <- Ref.new { some: 0, all: 0 }
+  visits <- Ref.new 0
+  completed <- Ref.new 0
+  truncated <- Ref.new false
   broken <- early \fail -> do
-    run <- newRun goals fail
-    foreachE machine.start (void <<< run.begin)
-    run.expandAll >>= flip Ref.write tried
-    run.last
-  { some, all } <- Ref.read tried
+    -- Abort a partial expansion before publishing its outgoing edges. The
+    -- liveness pass treats an absent adjacency list as unknown.
+    run <- newRun goals fail (Just { visits, completed, truncated })
+    run.exhaust
+    when live run.last
+  discovered <- Ref.read visits
+  expanded <- Ref.read completed
+  more <- Ref.read truncated
   missing <- head <$> Ref.read goals
-  let amount = count some "state"
+  let
+    amount = count discovered "state"
+    finish verdict reason text failure = pure { result: { verdict, reason, text, discovered, expanded }, failure }
+    failed b = finish "failed" "counterexample" (described b) (Just b)
   case broken, missing of
-    Just b, _ -> failed (described b)
-    _, Just { name } | some == all -> failed (show name <> " is true in none of the " <> amount)
-    _, _ | some == all -> pure { verdict: "checked", text: amount }
-    _, _ | samples <= 0 -> failed ("not finished: nothing is wrong with the first " <> amount <> ", but there are more. Give it fewer actions, limit it with `onlyWhile`, raise `--states`, or try some of the others with `--samples`")
+    Just b, _ -> failed b
+    _, Just { name } | not more -> finish "failed" "unreachable" (show name <> " is true in none of the " <> amount) Nothing
+    _, _ | not more -> finish "checked" "checked" amount Nothing
+    _, _ | samples <= 0 -> finish "failed" "limit" ("not finished: reached " <> amount <> ", fully expanded " <> show expanded <> ". Give it fewer actions, limit it with onlyWhile, raise --states, or try --samples") Nothing
     _, _ -> do
       found <- sample goals
       unseen <- head <$> Ref.read goals
       let every = amount <> " and " <> count samples "random run"
       case found, unseen of
-        Just b, _ -> failed (described b)
-        _, Just { name } -> failed (show name <> " hasn't been true in " <> every <> ", but there are more states")
-        _, _ -> pure { verdict: "sampled", text: every }
+        Just b, _ -> failed b
+        _, Just { name } -> finish "failed" "limit" (show name <> " hasn't been true in " <> every <> ", but there are more states") Nothing
+        _, _ -> finish "sampled" "sampled" every Nothing
   where
-  failed text = pure { verdict: "failed", text }
+  live = any
+    ( case _ of
+        Eventually _ _ -> true
+        LeadsTo _ _ _ -> true
+        Settles _ _ -> true
+        _ -> false
+    )
+    rules
+  symmetric = any
+    ( case _ of
+        Canonical _ -> true
+        _ -> false
+    )
+    rules
   actions = mapWithIndex (\nth action -> { nth, action }) machine.actions
 
   -- Starts with nothing seen. `fail` ends it.
-  newRun goals fail = do
+  newRun goals fail budget = do
+    stop <- Ref.new (pure unit :: Effect Unit)
+    let retain = live || isNothing budget
     known <- Ref.new Map.empty
     seen <- toEffect STArray.new :: Effect (STArray Global (Seen state))
     graph <- toEffect STArray.new
@@ -120,18 +188,22 @@ search machine rules { limit, samples, seed } = do
         let
           path = pathTo all state
           start = maybe state _.from (head path)
-        fail { why, lines: [ Note (show (at all start).state) ] <> stepsIn all path <> more all }
+        fail { why, start: (at all start).state, lines: stepsIn all path <> more all }
 
       -- The number of a state.
       visit back state = do
         numbers <- Ref.read known
-        case Map.lookup state numbers of
+        let key = if symmetric then canon state else state
+        case Map.lookup key numbers of
           Just n -> pure n
           Nothing -> do
             let n = Map.size numbers
-            Ref.write (Map.insert state n numbers) known
+            for_ budget \b -> do
+              when (n >= limit) (join (Ref.read stop))
+              Ref.write (n + 1) b.visits
+            Ref.write (Map.insert key n numbers) known
             void (toEffect (STArray.push { state, back: back n } seen))
-            void (toEffect (STArray.push Nothing graph))
+            when retain (void (toEffect (STArray.push Nothing graph)))
             foreachE rules case _ of
               Always name holds | not (holds state) -> broken (show name <> " doesn't hold:") n mempty
               _ -> pure unit
@@ -139,11 +211,10 @@ search machine rules { limit, samples, seed } = do
             pure n
 
       begin state = do
-        let canonicalState = canon state
-        for_ (disagreement true rules state) \why -> fail { why, lines: [ Note (show state) ] }
-        n <- visit (const Nothing) canonicalState
+        when symmetric $ for_ (disagreement true rules state) \why -> fail { why, start: state, lines: [] }
+        n <- visit (const Nothing) state
         foreachE rules case _ of
-          EachStep name holds _ | not (holds canonicalState) -> broken (show name <> " doesn't hold at the start:") n mempty
+          EachStep name holds _ | not (holds state) -> broken (show name <> " doesn't hold at the start:") n mempty
           _ -> pure unit
         pure n
 
@@ -151,7 +222,7 @@ search machine rules { limit, samples, seed } = do
 
       -- Tries every action in a state.
       expand from = toEffect (STArray.peek from seen) >>= maybe (pure unit) \{ state } -> do
-        before <- toEffect (STArray.peek from graph)
+        before <- if retain then toEffect (STArray.peek from graph) else pure (Just Nothing)
         case before of
           Just Nothing | all (goesOnFrom state) rules -> do
             steps <- toEffect STArray.new
@@ -161,34 +232,41 @@ search machine rules { limit, samples, seed } = do
                 _ <- pure unit
                 pure (machine.step state action)
               case result of
-                Left error -> broken ("fails with \"" <> message error <> "\":") from (const [ Took nth ])
+                Left error -> broken ("fails with \"" <> message error <> "\" in the last step:") from (const [ Took nth state ])
                 -- Most often it is the very same one, which is quicker to see.
                 Right after | unsafeRefEq after state || after == state -> pure unit
                 Right after -> do
-                  for_ (disagreement false rules after) \why -> broken why from (const [ Took nth, Note (show after) ])
-                  to <- visit (Just <<< { from, action: nth, to: _ }) (canon after)
+                  when symmetric $ for_ (disagreement false rules after) \why -> broken why from (const [ Took nth after, Note (showState after) ])
+                  to <- visit (Just <<< { from, action: nth, to: _ }) after
                   let step = { from, action: nth, to }
                   foreachE rules case _ of
-                    EachStep name _ holds | not (holds state action after) -> broken (show name <> " doesn't hold for the last step:") from (const [ Took nth, Note (changes (show state) (show after)) ])
+                    EachStep name _ holds | not (holds state action after) -> broken (show name <> " doesn't hold for the last step:") from (const [ Took nth after, Note (changes (showState state) (showState after)) ])
                     _ -> pure unit
-                  void (toEffect (STArray.push step steps))
+                  whenM (if retain then pure true else (_ == 0) <$> toEffect (STArray.length steps))
+                    (void (toEffect (STArray.push step steps)))
             possible <- toEffect (STArray.unsafeFreeze steps)
-            void (toEffect (STArray.poke from (Just possible) graph))
+            when retain (void (toEffect (STArray.poke from (Just possible) graph)))
+            for_ budget \b -> Ref.modify_ (_ + 1) b.completed
             when (null possible) $ foreachE rules case _ of
               StopsOnlyWhen name holds | not (holds state) -> broken ("no action is possible any more, but " <> show name <> " doesn't hold:") from mempty
               _ -> pure unit
           _ -> pure unit
 
-      expandAll = 0 # tailRecM \n -> do
-        all <- toEffect (STArray.length seen)
-        if n < all && all <= limit then Loop (n + 1) <$ expand n else pure (Done { some: n, all })
+      exhaust = do
+        stopped <- early \halt -> do
+          Ref.write (halt unit) stop
+          foreachE machine.start (void <<< begin)
+          0 # tailRecM \n -> do
+            size <- toEffect (STArray.length seen)
+            if n < size then Loop (n + 1) <$ expand n else pure (Done unit)
+        for_ budget \b -> Ref.write (isJust stopped) b.truncated
 
       -- Goes from one state to the next, for as long as `choose` takes a step.
       walk start choose = do
         begin start >>= tailRecM \n -> do
           expand n
           maybe (Done unit) (Loop <<< _.to) <$> (choose =<< stepsFrom n)
-        last
+        when live last
 
       -- The rules about what happens eventually.
       last = do
@@ -203,12 +281,13 @@ search machine rules { limit, samples, seed } = do
             where
             good = map (holds <<< _.state) all
           never name what = maybe (pure unit) (shows (show name <> " may never " <> what <> " true, because ")) <<< lasso steps groups
-          shows why { state, way, round } = case round of
+          shows explanation { state, way, round } = case round of
             Nothing -> broken (why <> "it can stop here:") start \_ -> stepsIn all way <> hint
-            Just again -> broken (why <> "this can go on forever:") start \_ -> stepsIn all way <> [ Note "And then this, again and again:" ] <> stepsIn all again
+            Just again -> broken (why <> "this can go on forever:") start \_ -> stepsIn all way <> [ Again ] <> stepsIn all again
             where
+            why = (if symmetric then "Between symmetry classes, " else "") <> explanation
             start = maybe state _.from (head way)
-            possible = map (\s -> show (at machine.actions s.action)) (fold (at steps state))
+            possible = map (\s -> showAction (at machine.actions s.action)) (fold (at steps state))
             hint = if null possible then [] else [ Note ("Nothing says that it goes on, with " <> joinWith " or " (take 3 possible)) ]
         foreachE rules case _ of
           Eventually name holds -> becomes name starts holds
@@ -217,7 +296,7 @@ search machine rules { limit, samples, seed } = do
             let good = map (holds <<< _.state) all
             never name "stay" { from: starts, inside: goesOn, needed: not <<< at good }
           _ -> pure unit
-    pure { begin, expandAll, walk, last }
+    pure { exhaust, walk, last }
 
   canon = canonicalize rules
 
@@ -230,11 +309,12 @@ search machine rules { limit, samples, seed } = do
     StronglyFair has -> Just { strong: true, has: at (map has machine.actions) }
     _ -> Nothing
 
-  stepsIn all steps = steps >>= \{ from, action, to } -> [ Took action, Note (changes (show (at all from).state) (show (at all to).state)) ]
+  stepsIn all steps = steps >>= \{ from, action, to } -> [ Took action (at all to).state, Note (changes (showState (at all from).state) (showState (at all to).state)) ]
 
-  described { why, lines } = joinWith "\n" ([ why ] <> (mapAccumL line 1 lines).value)
+  described { why, start, lines } = joinWith "\n" ([ why, "     " <> showState start ] <> (mapAccumL line 1 lines).value)
   line n = case _ of
-    Took action -> { accum: n + 1, value: "  " <> show n <> ". " <> show (at machine.actions action) }
+    Again -> { accum: n, value: "     And then this, again and again:" }
+    Took action _ -> { accum: n + 1, value: "  " <> show n <> ". " <> showAction (at machine.actions action) }
     Note text -> { accum: n, value: "     " <> text }
 
   -- Goes on at random. Returns the first thing that is wrong, with as few steps as it can.
@@ -244,7 +324,7 @@ search machine rules { limit, samples, seed } = do
     let
       pick :: forall a. Array a -> Effect (Maybe a)
       pick xs = index xs <<< (_ `mod` length xs) <<< unSeed <$> Ref.modify lcgNext state
-      walk start choose = early \fail -> newRun goals fail >>= \run -> run.walk start choose
+      walk start choose = early \fail -> newRun goals fail Nothing >>= \run -> run.walk start choose
       randomly = pick machine.start >>= maybe (pure Nothing) \start -> do
         left <- Ref.new longest
         found <- walk start \steps -> do
@@ -291,12 +371,12 @@ disagreement isStart rules state =
     else Just ("`canonical` takes states for the same that " <> name <> " tells apart, such as this one:")
 
 -- | Leaves out what it can from the actions that were taken.
-shorten :: (Array Int -> Effect (Maybe Broken)) -> Broken -> Effect Broken
+shorten :: forall state. (Array Int -> Effect (Maybe (Broken state))) -> Broken state -> Effect (Broken state)
 shorten attempt = tailRecM go <<< { nth: 0, found: _ }
   where
   taken { lines } = lines # mapMaybe case _ of
-    Took action -> Just action
-    Note _ -> Nothing
+    Took action _ -> Just action
+    _ -> Nothing
   go { nth, found } = case deleteAt nth (taken found) of
     Nothing -> pure (Done found)
     Just fewer -> attempt fewer <#> case _ of

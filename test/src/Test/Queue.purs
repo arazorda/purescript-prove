@@ -26,6 +26,35 @@ main :: Effect Unit
 main = report do
   let options = { limit: 10000, samples: 0, seed: 1, skip: true }
 
+  test "two queues reject each other's leases, including the first delivery" do
+    { verdict, text } <- explore options $ everyOrder do
+      let make = Q.newQueueWith { maxAttempts: 2, visibilityTimeout: Q.NoTimeout }
+      a <- make
+      b <- make
+      Q.enqueue a 42
+      Q.enqueue b 17
+      x <- Q.receive a
+      y <- Q.receive b
+      wrongAck <- Q.ack b x
+      wrongNack <- Q.nack a y
+      aCount <- liftEffect (Q.inFlight a)
+      bCount <- liftEffect (Q.inFlight b)
+      first <- Q.ack a x
+      second <- Q.ack b y
+      pure (not wrongAck && not wrongNack && aCount == 1 && bCount == 1 && first && second)
+    equal text "checked" verdict
+
+  test "versions cannot settle another store's key" do
+    { verdict, text } <- explore options $ everyOrder do
+      a <- KV.newStore
+      b <- KV.newStore
+      version <- KV.put a "key" 1
+      _ <- KV.put b "key" 2
+      wrote <- KV.compareAndSet b "key" version 3
+      deleted <- KV.compareAndDelete b "key" version
+      pure (not (isJust wrote) && not deleted)
+    equal text "checked" verdict
+
   test "Proof.Queue and Proof.KV add zero unwatched JavaScript modules" do
     equal "unwatched modules" [] (filter (_ `elem` unwatched) [ "Proof.Queue", "Proof.KV", "Effect.Aff", "Effect.Ref" ])
 

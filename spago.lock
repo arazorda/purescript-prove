@@ -80,7 +80,6 @@
             "foreign-object",
             "identity",
             "integers",
-            "lazy",
             "lists",
             "maybe",
             "newtype",
@@ -117,7 +116,8 @@
             "prove-aff",
             "prove-network",
             "refs",
-            "tuples"
+            "tuples",
+            "unsafe-reference"
           ]
         },
         "test": {

@@ -1,7 +1,7 @@
 // Has `purs-backend-es` make what checks need, from what `purs` made of it.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -67,17 +67,27 @@ export const build = async (output, checks, args) => {
   }
   const key = hash.digest("hex");
 
-  const [from, to] = ["corefn", "es"].map((name) => join(output, ".prove", name));
+  const cache = join(output, ".prove");
+  const to = join(cache, "es");
   const stamp = join(to, ".stamp");
   if (!(isFromBackend(to) && existsSync(stamp) && readFileSync(stamp, "utf8") === key)) {
-    // What is left from before could take the place of what is missing.
-    for (const folder of [from, to]) rmSync(folder, { recursive: true, force: true });
-    for (const [name, { text }] of modules) {
-      mkdirSync(join(from, name), { recursive: true });
-      writeFileSync(join(from, name, "corefn.json"), text);
+    mkdirSync(cache, { recursive: true });
+    const temporary = mkdtempSync(join(cache, "backend-"));
+    const from = join(temporary, "corefn");
+    const built = join(temporary, "es");
+    try {
+      for (const [name, { text }] of modules) {
+        mkdirSync(join(from, name), { recursive: true });
+        writeFileSync(join(from, name, "corefn.json"), text);
+      }
+      await run("build", "--corefn-dir", from, "--output-dir", built, ...args);
+      if (!isFromBackend(built)) throw new Error("No runtime produced by purs-backend-es");
+      writeFileSync(join(built, ".stamp"), key);
+      if (existsSync(to)) renameSync(to, join(temporary, "old"));
+      renameSync(built, to);
+    } finally {
+      rmSync(temporary, { recursive: true, force: true });
     }
-    await run("build", "--corefn-dir", from, "--output-dir", to, ...args);
-    if (isFromBackend(to)) writeFileSync(stamp, key);
   }
 
   // `ST` doesn't last longer than a step, except through this. Nothing is left of it afterwards.

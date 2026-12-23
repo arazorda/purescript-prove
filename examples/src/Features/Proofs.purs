@@ -67,7 +67,7 @@ halvesAreSmaller n = theorem (holds (n > 0) ==> holds (n / 2 < n)) case n > 0 of
 
 -- | Small bounded `Int` and `Char` ranges and finite disjunctions split automatically.
 charDigitRoundTrip :: Int -> Theorem
-charDigitRoundTrip d = theorem (holds (d >= 0 && d < 10) ==> (charDigit (digitChar d) === Just d)) qed
+charDigitRoundTrip d = theorem (holds (d >= 0 && d < 10) ==> (charDigit (digitChar d) === Just (d + 0))) qed
 
 digitCharRoundTrip :: Char -> Theorem
 digitCharRoundTrip c = theorem
@@ -111,7 +111,9 @@ checkedAddPriceValid a b total = theorem
 
 -- | `Array.unsnoc` works smoothly in recursive helpers and concrete/symbolic proofs.
 unsnocSnocRoundTrip :: forall a. Array a -> a -> Theorem
-unsnocSnocRoundTrip xs x = theorem (Array.unsnoc (Array.snoc xs x) === Just { init: xs, last: x }) qed
+unsnocSnocRoundTrip xs x = theorem
+  (Array.unsnoc (Array.snoc xs x) === if Array.length xs <= top then Just { init: xs, last: x } else Nothing)
+  qed
 
 trimSpacesUnsnocExamples :: Boolean
 trimSpacesUnsnocExamples =

@@ -4,6 +4,7 @@ const explorer = globalThis[Symbol.for("purs-prove.explorer")];
 export const newProcessImpl = (name) => () => ({
   name,
   crashed: [],
+  handlers: explorer.cell("crash callbacks"),
   // How often it has crashed.
   epoch: 0,
   cell: explorer.cell("process"),
@@ -67,9 +68,13 @@ export const onCrash = (undo) => () => {
   explorer.touch(process.cell, false);
   if (explorer.isGone()) return () => {};
   const run = () => undo();
+  explorer.touch(process.handlers, true);
   process.crashed.push(run);
   return () => {
     explorer.touch(process.cell, false);
+    explorer.touch(process.handlers, true);
     process.crashed = process.crashed.filter((r) => r !== run);
   };
 };
+
+export const newResourceId = () => explorer.resource();

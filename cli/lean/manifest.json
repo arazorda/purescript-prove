@@ -1,0 +1,570 @@
+{
+  "toolchain": "leanprover/lean4:v4.37.1",
+  "digest": "fe850d4a6254a022b1a9f8547636ab0188a65ab39f1873a2b47e76e2a1a75b11",
+  "modules": {
+    "Control.Applicative": {
+      "package": "prelude-6.0.3",
+      "source": "c3fdabff37f0dc375d92f50baf6a54ddcec1d6af995d5b673dc2ff3d7ecac064",
+      "foreign": null,
+      "differential": []
+    },
+    "Control.Apply": {
+      "package": "prelude-6.0.3",
+      "source": "52f3fe9ffdd7be8c563e755aa595fdb3a04096da4a9033b78436611f7bdb4409",
+      "foreign": "6ec1cf38b2297ba5ccdac9cf57a7e1a57d912c2fcf7ece061be8ce350a398e1a",
+      "differential": []
+    },
+    "Control.Bind": {
+      "package": "prelude-6.0.3",
+      "source": "97f8e41a2967880c183b18359a814b65a2986e9a005c314a44b6ec3cb4ad9e1f",
+      "foreign": "05ba4ebc96cfad2051fd9dd0018818bfad915931be61a3a1c23a663456f27840",
+      "differential": []
+    },
+    "Control.Category": {
+      "package": "prelude-6.0.3",
+      "source": "9cd6a331c6e9a7e17f35adb8fd11ba9fbe4fd2034eed34979d9cfbef68fe4230",
+      "foreign": null,
+      "differential": []
+    },
+    "Control.Semigroupoid": {
+      "package": "prelude-6.0.3",
+      "source": "aefe8332e035b2f990e25981ac56abb63a71efed5d5e986657483dd51c04834a",
+      "foreign": null,
+      "differential": []
+    },
+    "Data.Array": {
+      "package": "arrays-7.3.1",
+      "source": "e2f73d6d075ff911fda09db21768c05d7c11035694a75a74b71f891b8d90682c",
+      "foreign": "123f55d68128591ef3e5db4dd42147ce5d781ad6d82d34e2eb6d3461d687aa7b",
+      "differential": [
+        "Data.Array.deleteAt",
+        "Data.Array.deleteBy",
+        "Data.Array.find",
+        "Data.Array.findIndex",
+        "Data.Array.findLastIndex",
+        "Data.Array.findMap",
+        "Data.Array.groupBy",
+        "Data.Array.index",
+        "Data.Array.init",
+        "Data.Array.insertAt",
+        "Data.Array.intersperse",
+        "Data.Array.last",
+        "Data.Array.length",
+        "Data.Array.nubBy",
+        "Data.Array.nubByEq",
+        "Data.Array.partitionImpl",
+        "Data.Array.range",
+        "Data.Array.replicate",
+        "Data.Array.scanl",
+        "Data.Array.scanr",
+        "Data.Array.slice",
+        "Data.Array.sortBy",
+        "Data.Array.uncons",
+        "Data.Array.unsnoc",
+        "Data.Array.updateAt"
+      ]
+    },
+    "Data.Bounded": {
+      "package": "prelude-6.0.3",
+      "source": "f67cb72dce353b0eecdd53214a76f879e52eba6335f1305c2ea744063c913d0a",
+      "foreign": "1c1efc2e6387570103ee581799e6f5d6175e210c9a7cf94aba235ff628d73634",
+      "differential": []
+    },
+    "Data.Enum": {
+      "package": "enums-6.0.2",
+      "source": "9e1d6da878a0a9d55efc8032d16c27ff9da8dc5802233d455ade8b359b821b39",
+      "foreign": "b1504decaed9618857cc33cffd7ac72b369e5757c1460f46199bd0a922adf5dc",
+      "differential": [
+        "Data.Enum.fromCharCode"
+      ]
+    },
+    "Data.Eq": {
+      "package": "prelude-6.0.3",
+      "source": "53036679ea014e3c452fce0ee8ce26f58de222cd88eed2586d6dd7dcea3fd872",
+      "foreign": "0a322f9252ba18de27c1dbb8fec560b44dfd4f2b4c82b3a51fde82af4d871ffe",
+      "differential": []
+    },
+    "Data.EuclideanRing": {
+      "package": "prelude-6.0.3",
+      "source": "15d83e118a173ae91fff5b12152afdacc549c12da0a541602d0cf5d702fae863",
+      "foreign": "cc7b72061de673f538c3ced03a0d77813c65d76bc6b2731de11f7a921862950f",
+      "differential": [
+        "Data.EuclideanRing.intDegree",
+        "Data.EuclideanRing.intDiv",
+        "Data.EuclideanRing.intMod"
+      ]
+    },
+    "Data.Foldable": {
+      "package": "foldable-traversable-6.0.1",
+      "source": "e102765b2e6f3d8f75ebcc838ba3b6c6f00cc88b61e67f3f7dea058b510d26a4",
+      "foreign": "8bb5b064b2991c3b2afd81e66f059be55c3f1620c11e65543ca2ed5c3a9db720",
+      "differential": []
+    },
+    "Data.Functor": {
+      "package": "prelude-6.0.3",
+      "source": "c416bbd3e7cca9b7abf9d07e2a280f74bf96750e99fac78dfd9dafafe23bf8f8",
+      "foreign": "23c636118ce2e0f8fb749237e8bb1d390a1bae51547205575fa8ff9e8940b6de",
+      "differential": []
+    },
+    "Data.FunctorWithIndex": {
+      "package": "foldable-traversable-6.0.1",
+      "source": "b1efc20a38c1d71ed1bf5b1d99ab2a9ee9e77986cae236d22fffac9b9e6c841e",
+      "foreign": "a7069bbad5101e33d72f07c7ef54ed9f422d738c3f0765555fe90612b96c839c",
+      "differential": [
+        "Data.FunctorWithIndex.mapWithIndexArray"
+      ]
+    },
+    "Data.HeytingAlgebra": {
+      "package": "prelude-6.0.3",
+      "source": "797b9e8358e10691e93c8b1552723507fd12647441f90db11b01e35850bce75b",
+      "foreign": "c047b0c397ee4127c2e14ac297f97f9e8deddcb1bace7bcecb2ee1d3117bb70b",
+      "differential": []
+    },
+    "Data.Int": {
+      "package": "integers-6.0.2",
+      "source": "ba3a1ff2da3f1dcc8c7536b53c2561a21c7317774721209055429e5b43412ec2",
+      "foreign": "f7a16b8f3fa03f60c7208e1086ddeed14bd7972f57b43097b58eb42d2074635f",
+      "differential": [
+        "Data.Int.fromNumber",
+        "Data.Int.quot",
+        "Data.Int.rem",
+        "Data.Int.toNumber"
+      ]
+    },
+    "Data.Int.Bits": {
+      "package": "integers-6.0.2",
+      "source": "6e551a2825c1cbb62a0476555ff383a75d71860fece31bc78fd559ad6466b876",
+      "foreign": "3d2ab4133f1e503a1b689a46989a3a51b0dc5909b829a62d41d0e40a0de55b4c",
+      "differential": [
+        "Data.Int.Bits.shl",
+        "Data.Int.Bits.shr",
+        "Data.Int.Bits.zshr"
+      ]
+    },
+    "Data.List": {
+      "package": "lists-7.0.1",
+      "source": "7f23939d0825e8ee65fdbdb6a0d7a5ae590d6f52f3ca862654a595b289e15a75",
+      "foreign": null,
+      "differential": [
+        "Data.List.filter",
+        "Data.List.length",
+        "Data.List.mapMaybe"
+      ]
+    },
+    "Data.List.Types": {
+      "package": "lists-7.0.1",
+      "source": "d084218ace8645513d82bb015001b8cfbeee6bf36305b2bc7578e462b86a0b46",
+      "foreign": null,
+      "differential": [
+        "Data.List.Types.foldableList.foldr",
+        "Data.List.Types.listMap"
+      ]
+    },
+    "Data.Maybe": {
+      "package": "maybe-6.0.1",
+      "source": "31756378b3d70befe6d0ec2b921e4614f1492ad3636d50cc45df95defb1e6b33",
+      "foreign": null,
+      "differential": []
+    },
+    "Data.Number": {
+      "package": "numbers-9.0.2",
+      "source": "7d6bb39a6c5bfa4d8ae324c51215f346dd2baeaed778b82e768aaacef6d88830",
+      "foreign": "b57bb937cb0d6bbce2c74c42ba56e659da5595327bc76979912344ba897c7ed2",
+      "differential": [
+        "Data.Number.ceil",
+        "Data.Number.floor",
+        "Data.Number.round",
+        "Data.Number.trunc"
+      ]
+    },
+    "Data.Ord": {
+      "package": "prelude-6.0.3",
+      "source": "0c10ddb2cbd1fcab739649ba26e918017e9b7f7eda832b9747b0c3b8e8e5157a",
+      "foreign": "67333cefe4084b8056f769170efd79ffc7309a191ab2a420afef902f1719d803",
+      "differential": []
+    },
+    "Data.Ordering": {
+      "package": "prelude-6.0.3",
+      "source": "9a53fe2e7bd7afb11b8db093b1511bc210fc88c1661a78fe4d89800b20cae0a1",
+      "foreign": null,
+      "differential": []
+    },
+    "Data.Ring": {
+      "package": "prelude-6.0.3",
+      "source": "1abcaa302136c9731ec2d89ee1fe29f3acbec0dd32da45d30a8d46cc6fb87b7d",
+      "foreign": "be34044a0b94a044115e158260aafb0db9bf0545cbc4af06da0fa791702549eb",
+      "differential": [
+        "Data.Ring.intSub"
+      ]
+    },
+    "Data.Semigroup": {
+      "package": "prelude-6.0.3",
+      "source": "e14ab5200a3ba533334c3d06cbeac9bd9fdb3428c64a9d59926f69284ce4f9a8",
+      "foreign": "f70a0bfaa06332395ec149147df89d6969deac63992556c12fb6817b3abcd386",
+      "differential": []
+    },
+    "Data.Semiring": {
+      "package": "prelude-6.0.3",
+      "source": "6e588bb9736b230b5bd6410ce86f9e9e4d4326ab250a66fa239a7c5f822e7072",
+      "foreign": "d8bc9223b1cdd604158c4cc439a3f2b387e7637f712f6b4762ff6bf80945fe5c",
+      "differential": [
+        "Data.Semiring.intAdd",
+        "Data.Semiring.intMul"
+      ]
+    },
+    "Data.Show": {
+      "package": "prelude-6.0.3",
+      "source": "48d330311518944d90e10d9d69b872bc5c6be5c0183fdf0df16ce21fcd0a1b87",
+      "foreign": "7e5ed2740a78c89050705d203bbb8f470d7d4d24001cb515139e8c2eaccc62c6",
+      "differential": [
+        "Data.Show.showCharImpl",
+        "Data.Show.showIntImpl",
+        "Data.Show.showStringImpl"
+      ]
+    },
+    "Data.Show.Generic": {
+      "package": "prelude-6.0.3",
+      "source": "2c342041fd113b6b469519a5c42cc2f45794520106ed36dc8f6a248e1d53a3ae",
+      "foreign": "350dc1f0da050989a79a10ed71c109b5e37c0b7d95feb8d322f252b6b639f12e",
+      "differential": []
+    },
+    "Data.String.CodePoints": {
+      "package": "strings-6.1.0",
+      "source": "8b57286ca39e09426946124ba6e3c2e276a3af10736e39838103723169d38dec",
+      "foreign": "92c5cd8c9857ff875d1f99f93bf96b99c68b02f22296a81c63a8e2aee66697c9",
+      "differential": [
+        "Data.String.CodePoints.codePointAt",
+        "Data.String.CodePoints.countPrefix",
+        "Data.String.CodePoints.length",
+        "Data.String.CodePoints.take",
+        "Data.String.CodePoints.toCodePointArray"
+      ]
+    },
+    "Data.String.CodeUnits": {
+      "package": "strings-6.1.0",
+      "source": "81e0c83d8f6133c166f494acb1f65279ad08e39238d7ee027326230616b3583c",
+      "foreign": "769b66fd724b1fddfd089fda3a779f38213e7743166776049620ffe63e75fa7f",
+      "differential": [
+        "Data.String.CodeUnits.charAt",
+        "Data.String.CodeUnits.countPrefix",
+        "Data.String.CodeUnits.drop",
+        "Data.String.CodeUnits.indexOf",
+        "Data.String.CodeUnits.indexOf'",
+        "Data.String.CodeUnits.lastIndexOf",
+        "Data.String.CodeUnits.lastIndexOf'",
+        "Data.String.CodeUnits.slice",
+        "Data.String.CodeUnits.splitAt",
+        "Data.String.CodeUnits.take",
+        "Data.String.CodeUnits.toChar"
+      ]
+    },
+    "Data.String.Common": {
+      "package": "strings-6.1.0",
+      "source": "286d269bba5d0010924bc62a45188f664d93f7486707f9a3d5038ad7699a2f84",
+      "foreign": "26e9765bd62c6d111510848f67c3cd92bbcecc1ac6bfa0f1ad4166b652bf1f52",
+      "differential": [
+        "Data.String.Common.joinWith",
+        "Data.String.Common.replace",
+        "Data.String.Common.replaceAll",
+        "Data.String.Common.split",
+        "Data.String.Common.trim"
+      ]
+    },
+    "Data.Traversable": {
+      "package": "foldable-traversable-6.0.1",
+      "source": "a64ac5ee50965140da0d95488baf06952ad2e4930950388d74e9b82a037e79ba",
+      "foreign": "45536472598122a278392e2616df8bde3e8972883a4b159afc5f8dfca80aae93",
+      "differential": []
+    },
+    "Data.Unit": {
+      "package": "prelude-6.0.3",
+      "source": "ce9f2d8fba25b6b392e5e9e81afe0fe33968dc15420765ab19bac8adb948e64f",
+      "foreign": "c928455ceb34797264d3059e33e0bd5da65b5c4c158dedd478e6a6caad5dc26f",
+      "differential": []
+    },
+    "Effect": {
+      "package": "effect-4.0.1",
+      "source": "00f056b12d829d8044d13a2cebe66eddf2e981c1ab24ad5e7c7cbc0e50822a67",
+      "foreign": "0ca289d7dea14d96347f58cda0cdffc4c098101f6604793a045404a069e73be3",
+      "differential": []
+    },
+    "Effect.Aff": {
+      "package": "aff-8.0.0",
+      "source": "6cf6fdf0e05c53fa210c449bffc0d5b8383ecb2163a3dcfe39b18303044ed7f9",
+      "foreign": "376c8d5ebbdcaa7265bce5dd48527f96a2d507c983880aa2305888deac3019d6",
+      "differential": []
+    },
+    "Effect.Exception": {
+      "package": "exceptions-6.1.1",
+      "source": "f46764a5ea58de01dd658b8118c4766679bc488b995a539cdc971dab90bbd400",
+      "foreign": "65a7694c2f2f3a60992a942e75547a2c0db1413c7ca91a93e680bd2091affd54",
+      "differential": []
+    },
+    "Partial.Unsafe": {
+      "package": "partial-4.0.1",
+      "source": "d3d70727652d25459d19f812d186cf24583de1be5eb1decd87b6bf4afc36a4bd",
+      "foreign": "96b3ffa62e7ff7598bd833c71be22683e91955f2a773521a6298c70afdadc414",
+      "differential": []
+    },
+    "Proof": {
+      "package": "workspace",
+      "source": "3c07c6f88b57ebf3b69e28871ce2c18a02147d09d1c20bb20009a44bb5402d8f",
+      "foreign": null,
+      "differential": []
+    },
+    "Safe.Coerce": {
+      "package": "safe-coerce-2.0.1",
+      "source": "67ab89bd8194231b886591fb03a5d8cd1cbb91e68e384a7e768c4405fa6d959e",
+      "foreign": null,
+      "differential": []
+    }
+  },
+  "declarations": [
+    "Control.Applicative.unless.Effect.Aff.applicativeAff",
+    "Control.Applicative.unless.Effect.applicativeEffect",
+    "Control.Applicative.when.Effect.Aff.applicativeAff",
+    "Control.Applicative.when.Effect.applicativeEffect",
+    "Control.Apply.applySecond.Effect.Aff.applyAff",
+    "Control.Apply.applySecond.Effect.applyEffect",
+    "Control.Apply.arrayApply",
+    "Control.Bind.arrayBind",
+    "Control.Category.identity.Control.Category.categoryFn",
+    "Control.Semigroupoid.compose.Control.Semigroupoid.semigroupoidFn",
+    "Data.Array.allImpl",
+    "Data.Array.anyImpl",
+    "Data.Array.concat",
+    "Data.Array.deleteAt",
+    "Data.Array.deleteBy",
+    "Data.Array.filterImpl",
+    "Data.Array.find",
+    "Data.Array.findIndex",
+    "Data.Array.findLastIndex",
+    "Data.Array.findMap",
+    "Data.Array.fromFoldableImpl",
+    "Data.Array.groupBy",
+    "Data.Array.index",
+    "Data.Array.init",
+    "Data.Array.insertAt",
+    "Data.Array.intersperse",
+    "Data.Array.last",
+    "Data.Array.length",
+    "Data.Array.nubBy",
+    "Data.Array.nubByEq",
+    "Data.Array.partitionImpl",
+    "Data.Array.range",
+    "Data.Array.replicate",
+    "Data.Array.reverse",
+    "Data.Array.scanl",
+    "Data.Array.scanr",
+    "Data.Array.slice",
+    "Data.Array.snoc",
+    "Data.Array.sortBy",
+    "Data.Array.uncons",
+    "Data.Array.unconsImpl",
+    "Data.Array.unsnoc",
+    "Data.Array.updateAt",
+    "Data.Array.zipWithImpl",
+    "Data.Bounded.bottomChar",
+    "Data.Bounded.bottomInt",
+    "Data.Bounded.topChar",
+    "Data.Bounded.topInt",
+    "Data.Enum.fromCharCode",
+    "Data.Enum.toCharCode",
+    "Data.Eq.eqArrayImpl",
+    "Data.Eq.eqBooleanImpl",
+    "Data.Eq.eqCharImpl",
+    "Data.Eq.eqIntImpl",
+    "Data.Eq.eqNumberImpl",
+    "Data.Eq.eqStringImpl",
+    "Data.Eq.notEq.Data.Eq.eqBoolean",
+    "Data.Eq.notEq.Data.Eq.eqChar",
+    "Data.Eq.notEq.Data.Eq.eqInt",
+    "Data.Eq.notEq.Data.Eq.eqNumber",
+    "Data.Eq.notEq.Data.Eq.eqString",
+    "Data.EuclideanRing.intDegree",
+    "Data.EuclideanRing.intDiv",
+    "Data.EuclideanRing.intMod",
+    "Data.EuclideanRing.numDiv",
+    "Data.Foldable.foldlArray",
+    "Data.Foldable.foldrArray",
+    "Data.Functor.arrayMap",
+    "Data.FunctorWithIndex.mapWithIndexArray",
+    "Data.HeytingAlgebra.boolConj",
+    "Data.HeytingAlgebra.boolDisj",
+    "Data.HeytingAlgebra.boolNot",
+    "Data.Int.Bits.and",
+    "Data.Int.Bits.complement",
+    "Data.Int.Bits.or",
+    "Data.Int.Bits.shl",
+    "Data.Int.Bits.shr",
+    "Data.Int.Bits.xor",
+    "Data.Int.Bits.zshr",
+    "Data.Int.fromNumber",
+    "Data.Int.quot",
+    "Data.Int.rem",
+    "Data.Int.toNumber",
+    "Data.List.Types.List",
+    "Data.List.Types.foldableList.foldr",
+    "Data.List.Types.listMap",
+    "Data.List.filter",
+    "Data.List.length",
+    "Data.List.mapMaybe",
+    "Data.Maybe.Maybe",
+    "Data.Number.abs",
+    "Data.Number.ceil",
+    "Data.Number.floor",
+    "Data.Number.infinity",
+    "Data.Number.isFinite",
+    "Data.Number.isNaN",
+    "Data.Number.nan",
+    "Data.Number.round",
+    "Data.Number.sqrt",
+    "Data.Number.trunc",
+    "Data.Ord.greaterThan.Data.Ord.ordChar",
+    "Data.Ord.greaterThan.Data.Ord.ordInt",
+    "Data.Ord.greaterThan.Data.Ord.ordNumber",
+    "Data.Ord.greaterThanOrEq.Data.Ord.ordChar",
+    "Data.Ord.greaterThanOrEq.Data.Ord.ordInt",
+    "Data.Ord.greaterThanOrEq.Data.Ord.ordNumber",
+    "Data.Ord.lessThan.Data.Ord.ordChar",
+    "Data.Ord.lessThan.Data.Ord.ordInt",
+    "Data.Ord.lessThan.Data.Ord.ordNumber",
+    "Data.Ord.lessThanOrEq.Data.Ord.ordChar",
+    "Data.Ord.lessThanOrEq.Data.Ord.ordInt",
+    "Data.Ord.lessThanOrEq.Data.Ord.ordNumber",
+    "Data.Ord.ordArrayImpl",
+    "Data.Ord.ordBooleanImpl",
+    "Data.Ord.ordCharImpl",
+    "Data.Ord.ordIntImpl",
+    "Data.Ord.ordNumberImpl",
+    "Data.Ord.ordStringImpl",
+    "Data.Ordering.Ordering",
+    "Data.Ring.intSub",
+    "Data.Ring.negate.Data.Ring.ringNumber",
+    "Data.Ring.numSub",
+    "Data.Semigroup.concatArray",
+    "Data.Semigroup.concatString",
+    "Data.Semiring.intAdd",
+    "Data.Semiring.intMul",
+    "Data.Semiring.numAdd",
+    "Data.Semiring.numMul",
+    "Data.Show.Generic.intercalate",
+    "Data.Show.showArrayImpl",
+    "Data.Show.showCharImpl",
+    "Data.Show.showIntImpl",
+    "Data.Show.showStringImpl",
+    "Data.String.CodePoints._fromCodePointArray",
+    "Data.String.CodePoints._singleton",
+    "Data.String.CodePoints.codePointAt",
+    "Data.String.CodePoints.countPrefix",
+    "Data.String.CodePoints.length",
+    "Data.String.CodePoints.take",
+    "Data.String.CodePoints.toCodePointArray",
+    "Data.String.CodeUnits.charAt",
+    "Data.String.CodeUnits.countPrefix",
+    "Data.String.CodeUnits.drop",
+    "Data.String.CodeUnits.fromCharArray",
+    "Data.String.CodeUnits.indexOf",
+    "Data.String.CodeUnits.indexOf'",
+    "Data.String.CodeUnits.lastIndexOf",
+    "Data.String.CodeUnits.lastIndexOf'",
+    "Data.String.CodeUnits.length",
+    "Data.String.CodeUnits.singleton",
+    "Data.String.CodeUnits.slice",
+    "Data.String.CodeUnits.splitAt",
+    "Data.String.CodeUnits.take",
+    "Data.String.CodeUnits.toChar",
+    "Data.String.CodeUnits.toCharArray",
+    "Data.String.Common.joinWith",
+    "Data.String.Common.replace",
+    "Data.String.Common.replaceAll",
+    "Data.String.Common.split",
+    "Data.String.Common.trim",
+    "Data.Traversable.traverseArrayImpl",
+    "Data.Unit.unit",
+    "Effect.Aff.Aff",
+    "Effect.Aff._bind",
+    "Effect.Aff._catchError",
+    "Effect.Aff._liftEffect",
+    "Effect.Aff._map",
+    "Effect.Aff._pure",
+    "Effect.Aff._throwError",
+    "Effect.Aff.applyAff.apply",
+    "Effect.Effect",
+    "Effect.Exception.Error",
+    "Effect.Exception.catchException",
+    "Effect.Exception.throwException",
+    "Effect.applyEffect.apply",
+    "Effect.bindE",
+    "Effect.forE",
+    "Effect.foreachE",
+    "Effect.functorEffect.map",
+    "Effect.pureE",
+    "JSInt",
+    "Partial.Unsafe.unsafePartial",
+    "Prim.Coerce.Coercible",
+    "Proof.Law",
+    "Proof.equals",
+    "Proof.holds",
+    "Proof.implies",
+    "Safe.Coerce.coerce",
+    "bits",
+    "js.Error.spec",
+    "js.Other.spec",
+    "js.Outcome",
+    "js.Run",
+    "js.Thrown",
+    "js.World",
+    "js.World.spec",
+    "js.array",
+    "js.bind",
+    "js.catch",
+    "js.digits",
+    "js.elabAny",
+    "js.errorFromOther",
+    "js.function",
+    "js.groupFrom",
+    "js.handle",
+    "js.initEnd",
+    "js.int32_cases",
+    "js.isLoop",
+    "js.isOurs",
+    "js.isPair",
+    "js.isSpace",
+    "js.lastFits",
+    "js.maybe",
+    "js.merge",
+    "js.mergeInto",
+    "js.mulRounded",
+    "js.nubSorted",
+    "js.numberNegated",
+    "js.numberUnclear",
+    "js.otherAsError",
+    "js.pointAt0",
+    "js.pointMissing",
+    "js.points",
+    "js.pure",
+    "js.refl",
+    "js.replaceFrom",
+    "js.replaceSpecial",
+    "js.search",
+    "js.searchLast",
+    "js.showControl",
+    "js.showFrom",
+    "js.sortSteps",
+    "js.splitFrom",
+    "js.steps",
+    "js.symm",
+    "js.throw",
+    "js.uint16_cases",
+    "ofInt",
+    "ofNat",
+    "ofSize",
+    "toInt",
+    "toUInt32",
+    "{after, before}",
+    "{head, tail}",
+    "{init, last}",
+    "{no, yes}"
+  ]
+}

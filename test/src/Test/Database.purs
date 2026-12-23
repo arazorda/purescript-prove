@@ -5,7 +5,7 @@ import Prelude
 
 import Control.Parallel (parallel, sequential)
 import Data.Argonaut.Decode (decodeJson, parseJson)
-import Data.Array (any, concat, filter, head, length, mapWithIndex, null, zip, zipWith)
+import Data.Array (any, filter, head, length, mapWithIndex, null, zip, zipWith)
 import Data.Either (Either(..))
 import Data.Foldable (for_, or)
 import Data.Maybe (Maybe(..))
@@ -43,8 +43,11 @@ main = report do
         holds "model allows insertIfNew + delete write skew" (Set.member skew inModel)
       Nothing -> fails "missing regression case"
     let
-      compared = zipWith (\c (Tuple inPostgres inModel) -> { c, inModel, extra: onlyInModel c inPostgres inModel, missing: onlyInPostgres c inPostgres inModel }) all (zip real model)
+      compared = zipWith (\c (Tuple inPostgres inModel) -> { c, inPostgres, inModel, extra: onlyInModel c inPostgres inModel, missing: onlyInPostgres c inPostgres inModel }) all (zip real model)
+      maskedReal = length (filter (\r -> Set.size (Set.difference r.inPostgres r.inModel) > length r.missing) compared)
+      maskedModel = length (filter (\r -> Set.size (Set.difference r.inModel r.inPostgres) > length r.extra) compared)
       about c = level c.isolation <> " " <> show { unique: c.unique, programs: c.programs }
+    say ("Cases with accepted differences in Postgres " <> show maskedReal <> ", in model " <> show maskedModel <> "\n")
     for_ compared \{ c, missing } -> equal ("only in Postgres: " <> about c) [] missing
     -- Postgres may only refuse them because the table is small.
     let unsure = filter (\{ extra } -> not (null extra)) compared
@@ -71,7 +74,6 @@ main = report do
   onlyInModel :: Case -> Set.Set String -> Set.Set String -> Array String
   onlyInModel c inPostgres inModel = filter (not <<< mayFail) (Set.toUnfoldable (Set.difference inModel inPostgres))
     where
-    conflicts = anyOf isInsertIfNew (concat c.programs)
     -- An upsert finds a row and then locks it. It fails if another transaction deletes the row in
     -- between, or changes its `n` if that is what it was found by. That hardly ever happens here,
     -- as statements go one after another.
@@ -79,11 +81,8 @@ main = report do
       Tuple nth program <- mapWithIndex Tuple c.programs
       Tuple other others <- mapWithIndex Tuple c.programs
       pure (nth /= other && (anyOf isUpsert program && anyOf isDelete others || anyOf isUpsertOnN program && anyOf changesN others))
-    mayFail end = contains (Pattern "deadlock") end || c.isolation == Serializable && conflicts || (c.isolation == Serializable || overtaken) && contains (Pattern "serialize") end
+    mayFail end = contains (Pattern "deadlock") end || (c.isolation == Serializable || overtaken) && contains (Pattern "serialize") end
 
-  isInsertIfNew = case _ of
-    InsertIfNew _ -> true
-    _ -> false
   isUpsert = case _ of
     Upsert _ _ -> true
     UpsertOnN _ _ -> true

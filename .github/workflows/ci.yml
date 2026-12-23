@@ -14,7 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "22"
   PURS_VERSION: "0.15.17"
   SPAGO_VERSION: "1.0.6"
   SQLD_VERSION: "0.24.32"
@@ -23,6 +22,11 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      matrix:
+        node: ["22.15.0", "26"]
+    env:
+      NODE_VERSION: ${{ matrix.node }}
 
     steps:
       - name: Checkout repository
@@ -118,8 +122,17 @@ jobs:
       - name: Check formatting
         run: npm run format:check
 
+      - name: Require database comparisons
+        run: |
+          command -v initdb
+          command -v postgres
+          command -v sqld
+
       - name: Run tests
         run: npm test
+
+      - name: Test installed consumer
+        run: node test/consumer.js
 
       - name: Prove examples
         run: npm run prove

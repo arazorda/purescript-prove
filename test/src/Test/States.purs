@@ -22,7 +22,7 @@ import Effect.Class (liftEffect)
 import Effect.Exception.Unsafe (unsafeThrow)
 import Proof.Machine (EveryState(..), Rule, always, canReach, canonical, counterexample, eachStep, escapeMermaid, eventually, everyState, fair, findTrace, follows, leadsTo, onlyWhile, settles, small, stateGraph, stateGraphWith, stopsOnlyWhen, stronglyFair, traceDiagram, values, valuesFrom)
 import Proof.Machine.Forever (at)
-import Proof.Machine.Search (Settings, changes)
+import Proof.Machine.Search (Result, Settings, changes)
 import Test.Random (Random, below, chance, newRandom)
 import Test.Report (equal, holds, report, test)
 
@@ -118,7 +118,7 @@ aroundFairness =
   , inside: [ true, true, true, true ]
   }
 
-check :: Kind -> Random' -> Settings -> Effect { verdict :: String, text :: String }
+check :: Kind -> Random' -> Settings -> Effect Result
 check kind m settings = case everyState { start: m.start, actions: range 0 (m.actions - 1), step: at <<< at m.next } rules of
   EveryState run -> run settings
   where
@@ -304,12 +304,26 @@ edgeCases = test "negative samples, non-positive limits, and empty start termina
   equal "negative limit with samples verdict" "sampled" negLimitSampled.verdict
   equal "negative limit with samples text" "0 states and 3 random runs" negLimitSampled.text
 
-  -- Violation on start state is still caught even with non-positive limit/samples
+  -- The strict cap includes initial states. A partial expansion cannot
+  -- supply a dead end to a liveness rule.
+  let wide = { start: [ 0 ], actions: range 1 100000, step: \_ a -> if a == 1 then a else unsafeThrow "exceeded budget" }
+  capped <- runMachine (everyState wide [ eventually "unknown" (const false) ]) { limit: 1, samples: 0, seed: 1 }
+  equal "hard cap" 1 capped.discovered
+  equal "partial frontier" 0 capped.expanded
+  equal "unknown liveness" "limit" capped.reason
+  let negative = { start: [ 0 ], actions: [ unit ], step: \_ _ -> -1 }
+  case findTrace negative [ canonical (\n -> max n (-n)), always "at start" (_ == 0) ] 2 of
+    Right (Just { start, steps: [ step ] }) -> do
+      equal "concrete start" start step.from
+      equal "trace replays" (negative.step start step.action) step.to
+    _ -> holds "missing concrete witness" false
+
   let
     brokenStart = everyState { start: [ -1 ], actions: [ 1 ], step: (+) } [ always "non-negative" (_ >= 0) ]
   brokenRes <- runMachine brokenStart { limit: -1, samples: -1, seed: 1 }
   equal "broken start verdict" "failed" brokenRes.verdict
-  holds ("expected broken rule in:\n" <> brokenRes.text) (contains (Pattern "doesn't hold:") brokenRes.text)
+  equal "no starting state examined" 0 brokenRes.discovered
+  equal "limit before start" "limit" brokenRes.reason
 
   -- Empty start states: universal rules check 0 states, canReach fails
   let
@@ -498,7 +512,7 @@ symmetricMachine random kind = do
   let inside = range 0 (size - 1) <#> \s -> at evenInside (s / 2)
   pure { actions, next, start, state, since, step, fair, inside }
 
-checkCanonical :: Kind -> Random' -> Settings -> Effect { verdict :: String, text :: String }
+checkCanonical :: Kind -> Random' -> Settings -> Effect Result
 checkCanonical kind m settings = case everyState { start: m.start, actions: range 0 (m.actions - 1), step: at <<< at m.next } rules of
   EveryState run -> run settings
   where

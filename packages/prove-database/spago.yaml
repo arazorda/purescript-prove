@@ -16,3 +16,4 @@ package:
     - prove-network
     - refs
     - tuples
+    - unsafe-reference

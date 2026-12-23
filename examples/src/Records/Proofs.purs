@@ -18,7 +18,10 @@ specialSame :: Special -> Theorem
 specialSame r = theorem (r === r) qed
 
 specialEq :: Special -> Special -> Theorem
-specialEq a b = theorem (holds (a == b) ==> (a === b)) qed
+specialEq a b = theorem (holds (a == b) ==> (normalize a === normalize b)) qed
+
+normalize :: Special -> Special
+normalize r = { "a, b": r."a, b" + 0, "a»b": r."a»b" + 0, "a«b": r."a«b" + 0, "a\nb": r."a\nb" + 0, "a}b": r."a}b" + 0, "": r."" + 0 }
 
 specialBumped :: Special -> Theorem
 specialBumped r = theorem ((bumpSpecial r)."a\nb" === r."a\nb" + 1) qed

@@ -30,7 +30,7 @@ import Effect.Class (liftEffect)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (anyTime)
-import Proof.Network (onCrash)
+import Proof.Network (newResourceId, onCrash)
 import Proof.Network.Line (Line, newLine, waitInLine, wakeNext)
 import Proof.Queue.Expiry (expiresAfter, expiresAnyTime)
 
@@ -49,7 +49,7 @@ instance Show VisibilityTimeout where
     AfterMs ms -> "(AfterMs " <> show ms <> ")"
 
 -- | Opaque receipt identifying a specific delivery attempt of a message.
-newtype Lease = Lease { id :: Int, token :: Int }
+newtype Lease = Lease { owner :: Int, id :: Int, token :: Int }
 
 derive instance Eq Lease
 derive instance Ord Lease
@@ -75,7 +75,8 @@ type ActiveLease a =
   }
 
 newtype Queue a = Queue
-  { maxAttempts :: Int
+  { owner :: Int
+  , maxAttempts :: Int
   , visibilityTimeout :: VisibilityTimeout
   , ids :: Ref Int
   , tokens :: Ref Int
@@ -99,8 +100,9 @@ newQueueWith { maxAttempts, visibilityTimeout } = do
     AfterMs ms | ms < 0 -> throwError (error "visibilityTimeout must be non-negative")
     _ -> pure unit
   liftEffect $ map Queue $
-    { maxAttempts, visibilityTimeout, ids: _, tokens: _, ready: _, inFlight: _, dead: _, line: _ }
-      <$> Ref.new 0
+    { owner: _, maxAttempts, visibilityTimeout, ids: _, tokens: _, ready: _, inFlight: _, dead: _, line: _ }
+      <$> newResourceId
+      <*> Ref.new 0
       <*> Ref.new 0
       <*> Ref.new []
       <*> Ref.new Map.empty
@@ -139,12 +141,12 @@ tryReceive q@(Queue state) = do
 -- | Acknowledges a delivery, permanently removing it from the queue.
 -- | Returns `true` if the lease was still active, or `false` if it had already expired or been settled.
 ack :: forall a. Queue a -> Delivery a -> Aff Boolean
-ack (Queue state) { lease: Lease { id, token } } = do
+ack (Queue state) { lease: Lease { owner, id, token } } = do
   anyTime "ack"
   liftEffect do
     active <- Ref.read state.inFlight
     case Map.lookup id active of
-      Just entry | entry.token == token -> do
+      Just entry | owner == state.owner && entry.token == token -> do
         Ref.write (Map.delete id active) state.inFlight
         entry.cancel
         pure true
@@ -154,12 +156,12 @@ ack (Queue state) { lease: Lease { id, token } } = do
 -- | (or moving it to `deadLetters` if this was its final attempt).
 -- | Returns `true` if the lease was still active, or `false` if it had already expired or been settled.
 nack :: forall a. Queue a -> Delivery a -> Aff Boolean
-nack q@(Queue state) { lease: Lease { id, token } } = do
+nack q@(Queue state) { lease: Lease { owner, id, token } } = do
   anyTime "nack"
   liftEffect do
     active <- Ref.read state.inFlight
     case Map.lookup id active of
-      Just entry | entry.token == token -> do
+      Just entry | owner == state.owner && entry.token == token -> do
         releaseLease q id token
         pure true
       _ -> pure false
@@ -194,7 +196,7 @@ leaseMessage q@(Queue state) msg = do
     AfterMs ms -> expiresAfter ms expire
   let cancel = forgetCrash *> cancelTimer
   Ref.modify_ (Map.insert msg.id { msg: updated, token, cancel }) state.inFlight
-  pure { id: msg.id, attempt, payload: msg.payload, lease: Lease { id: msg.id, token } }
+  pure { id: msg.id, attempt, payload: msg.payload, lease: Lease { owner: state.owner, id: msg.id, token } }
 
 releaseLease :: forall a. Queue a -> Int -> Int -> Effect Unit
 releaseLease (Queue state) id token = do

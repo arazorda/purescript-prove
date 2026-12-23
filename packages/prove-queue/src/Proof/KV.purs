@@ -30,16 +30,17 @@ import Effect.Class (liftEffect)
 import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Proof.Concurrent (anyTime)
+import Proof.Network (newResourceId)
 import Proof.Queue.Expiry (expiresAfter, expiresAnyTime)
 
 -- | Monotonic version / ETag for optimistic concurrency control.
-newtype Version = Version Int
+data Version = Version Int Int
 
 derive instance Eq Version
 derive instance Ord Version
 
 instance Show Version where
-  show (Version n) = "(Version " <> show n <> ")"
+  show (Version _ n) = "(Version " <> show n <> ")"
 
 -- | A value along with its current version.
 type Entry v =
@@ -66,15 +67,17 @@ type Stored v =
   }
 
 newtype Store k v = Store
-  { versions :: Ref Int
+  { owner :: Int
+  , versions :: Ref Int
   , data :: Ref (Map k (Stored v))
   }
 
 -- | Creates a new empty key-value store. TTL expiry always runs outside any `Process`
 -- | so it outlives crashing workers.
 newStore :: forall k v. Aff (Store k v)
-newStore = liftEffect $ map Store $ { versions: _, data: _ }
-  <$> Ref.new 0
+newStore = liftEffect $ map Store $ { owner: _, versions: _, data: _ }
+  <$> newResourceId
+  <*> Ref.new 0
   <*> Ref.new Map.empty
 
 -- | Reads the current value and version for a key, if present.
@@ -186,7 +189,7 @@ writeEntry store@(Store s) k v ttl = do
   case Map.lookup k current of
     Nothing -> pure unit
     Just old -> old.cancelTtl
-  version <- Version <$> Ref.modify (_ + 1) s.versions
+  version <- Version s.owner <$> Ref.modify (_ + 1) s.versions
   let expire = expireKey store k version
   cancelTtl <- case ttl of
     Nothing -> pure (pure unit)

@@ -7,20 +7,18 @@ import Control.Parallel (parTraverse)
 import Data.Argonaut.Core (stringify)
 import Data.Argonaut.Decode (decodeJson, parseJson)
 import Data.Argonaut.Encode (encodeJson)
-import Data.Array (any, concatMap, filter, groupAllBy, mapMaybe, null, uncons, (:))
-import Data.Array.NonEmpty as NonEmpty
+import Data.Array (any, filter, null, uncons, (:))
+import Data.Array as Array
+import Effect (Effect)
 import Data.Either (Either(..), either)
 import Data.Enum (fromEnum)
-import Data.Foldable (and, fold, foldMap)
-import Data.Function (on)
+import Data.Foldable (and, foldMap)
 import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
-import Data.String (Pattern(..), split, stripPrefix, trim)
+import Data.String (Pattern(..), split, stripPrefix)
 import Data.String.CodeUnits (toCharArray)
 import Data.String.CodeUnits as CodeUnits
-import Data.String.Regex (match, replace)
-import Data.String.Regex.Flags (global, noFlags)
-import Data.String.Regex.Unsafe (unsafeRegex)
+
 import Data.Traversable (traverse)
 import Effect.Aff (Aff)
 import Effect.Class (liftEffect)
@@ -29,38 +27,41 @@ import Node.FS.Sync (exists, readTextFile, writeTextFile)
 import Node.Process as Process
 import PursProve.Check (Report, judge, program)
 import PursProve.CoreFn (QName(..))
-import PursProve.Env (Loaded)
-import PursProve.Run (cliFolder, fail, joinPath, run)
+import PursProve.Env (Env)
+import PursProve.Run (atomicWrite, cacheHit, digest, cliFolder, fail, joinPath, run)
 import PursProve.Translate (Loc, translate)
 
+foreign import readModels :: String -> Array { name :: String, path :: String } -> Effect { models :: String, toolchain :: String, declarations :: Array String }
+foreign import fileDigest :: String -> Effect String
+
 -- | `folder` is where to keep what goes to Lean, and what comes back.
-prove :: String -> Loaded -> Array Loc -> Aff Report
-prove folder modules theorems = do
-  models <- liftEffect (readTextFile UTF8 (joinPath [ cliFolder, "lean", "Models.lean" ]))
-  toolchain <- liftEffect (trim <$> readTextFile UTF8 (joinPath [ cliFolder, "lean", "lean-toolchain" ]))
+prove :: String -> Env -> Array Loc -> Aff (Array { report :: Report, reason :: String })
+prove folder env theorems = do
+  { models, toolchain, declarations } <- liftEffect (readModels (joinPath [ cliFolder, "lean" ]) (map (\m -> { name: m.core.name, path: m.core.path }) (Array.fromFoldable env.modules)))
   let
-    nameIn = match (unsafeRegex "^(?:@\\[.*?\\] )?(?:def|abbrev|opaque|inductive|structure) ((?:«[^»]*»|[\\w.'])+)" noFlags) >=> flip NonEmpty.index 1 >=> identity
-    names = Set.fromFoldable (map (replace (unsafeRegex "[«»]" global) "") (mapMaybe nameIn (split (Pattern "\n") models)))
+    names = Set.fromFoldable declarations
     -- Lean forgets these at the end of a file.
     options = filter (isJust <<< stripPrefix (Pattern "set_option")) (split (Pattern "\n") models)
     header = [ "import ps_models" ] <> options <> [ "noncomputable section" ]
-    known = toolchain <> "\n" <> models
+    known = digest ("prove-v2\n" <> toolchain <> "\n" <> models)
     lean = checked folder known toolchain
     inTheorem loc = do
       let own = [ loc ]
-      let output = translate names modules own
-      if not (null output.rejected) then
-        either fail pure (judge header own output "")
-      else do
-        { stdout } <- lean (cacheName loc.name) [] (program header own output)
-        either fail pure (judge header own output stdout)
-    ordered = concatMap NonEmpty.toArray (groupAllBy (compare `on` homeOf) theorems)
+      let output = translate env { models = names } own
+      let rejected = not (null output.rejected)
+      stdout <- if rejected then pure "" else _.stdout <$> lean (cacheName loc.name) [] (program header own output)
+      report <- either fail pure (judge header own output stdout)
+      let
+        reason
+          | rejected = "unsupported"
+          | null report.failures = "proved"
+          | any (\f -> f.message == "gave up: the checker ran out of time on this step") report.failures = "proof-timeout"
+          | otherwise = "unproved"
+      pure { report, reason }
   liftEffect (Process.setEnv "LEAN_PATH" folder)
   built <- lean "ps_models" [ "-o", joinPath [ folder, "ps_models.olean" ] ] models
   when (modelsFailed built) (fail built.stdout)
-  fold <$> parTraverse inTheorem ordered
-  where
-  homeOf { name: QName home _ } = home
+  parTraverse inTheorem theorems
 
 -- | A file name of its own for each theorem, also where files that only differ in case are
 -- | the same, as on a Mac. `ps_models` has no `-`.
@@ -96,17 +97,20 @@ checked :: String -> String -> String -> String -> Array String -> String -> Aff
 checked folder known toolchain name args text = do
   isThere <- liftEffect (exists kept)
   outputsPresent <- liftEffect (and <$> traverse exists (outputFiles args))
+  outputs <- if outputsPresent then liftEffect (traverse fileDigest (outputFiles args)) else pure []
   before <- if isThere && outputsPresent then liftEffect (readTextFile UTF8 kept) else pure ""
   case decodeJson =<< parseJson before of
-    Right ({ asked, status, stdout } :: { asked :: String, status :: Int, stdout :: String }) | asked == question -> pure { status, stdout }
+    Right ({ asked, status, stdout, hashes } :: { asked :: String, status :: Int, stdout :: String, hashes :: Array String }) | asked == question && hashes == outputs -> liftEffect cacheHit $> { status, stdout }
     _ -> do
       liftEffect (writeTextFile UTF8 file text)
       -- Lean's version is pinned, because its automation changes between releases.
       { status, stdout, stderr } <- run "elan" ([ "run", "--install", toolchain, "lean", "--json", "-DmaxErrors=0", "--root", folder ] <> args <> [ file ])
       when (status /= 0 && stdout == "") (fail ("Lean didn't run\n" <> stderr))
-      liftEffect (writeTextFile UTF8 kept (stringify (encodeJson { asked: question, status, stdout })))
+      when (status == 0 || null (outputFiles args)) do
+        hashes <- liftEffect (traverse fileDigest (outputFiles args))
+        liftEffect (atomicWrite kept (stringify (encodeJson { asked: question, status, stdout, hashes })))
       pure { status, stdout }
   where
-  question = known <> text
+  question = digest (known <> text)
   file = joinPath [ folder, name <> ".lean" ]
   kept = joinPath [ folder, name <> ".json" ]

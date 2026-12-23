@@ -112,14 +112,26 @@ points =
 pointsHold :: Theorem
 pointsHold = theorem (holds points) qed
 
+-- Exercise partial application and the EuclideanRing dictionary as well as direct division.
+divide :: forall a. EuclideanRing a => a -> a -> a
+divide = div
+
 ints :: Boolean
 ints =
   2147483647 + 1 == (-2147483647) - 1
     && 65536 * 65536 == 0
+    && 2147483647 * 2147483647 == 0
     && (-7) / 2 == (-4)
     && (-7) / (-2) == 4
     && (-7) `mod` 2 == 1
     && 7 / 0 == 0
+    && divide (bottom :: Int) (-1) > top
+    && Int.toNumber (divide (bottom :: Int) (-1)) == 2147483648.0
+    && divide (bottom :: Int) (-1) + 0 == bottom
+    && map (divide 0) [ -5 ] == [ 0 ]
+    && 1.0 / Int.toNumber (divide 0 (-5)) < 0.0
+    && 1.0 / Int.toNumber (divide (divide 0 (-5)) (-1)) > 0.0
+    && map (\n -> 1.0 / Int.toNumber n < 0.0) (Int.fromNumber (0.0 * (-1.0))) == Just true
     && 7 `mod` 0 == 0
     && Int.quot (-7) 2 == -3
     && Int.rem (-7) 2 == -1
@@ -172,10 +184,11 @@ trimIdempotent s = theorem (String.trim (String.trim s) === String.trim s) qed
 arrayEqRefl :: Array Int -> Theorem
 arrayEqRefl xs = theorem (holds (xs == xs)) qed
 
+-- Addition coerces to a signed word, while length can exceed top.
 arrayLengthAppend :: forall a. Array a -> Array a -> Theorem
-arrayLengthAppend xs ys = theorem (Array.length (xs <> ys) === Array.length xs + Array.length ys) qed
+arrayLengthAppend xs ys = theorem (Array.length (xs <> ys) + 0 === Array.length xs + Array.length ys) qed
 
 partitionLengths :: (Int -> Boolean) -> Array Int -> Theorem
 partitionLengths f xs = theorem
-  (Array.length (Array.partition f xs).yes + Array.length (Array.partition f xs).no === Array.length xs)
+  (Array.length (Array.partition f xs).yes + Array.length (Array.partition f xs).no === Array.length xs + 0)
   qed

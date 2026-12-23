@@ -7,7 +7,7 @@ import Proof (Theorem, holds, qed, theorem, (===), (==>))
 import Records (User)
 
 equalUsers :: User -> User -> Theorem
-equalUsers a b = theorem (holds (a == b) ==> (a === b)) qed
+equalUsers a b = theorem (holds (a == b) ==> (a { age = a.age + 0 } === b { age = b.age + 0 })) qed
 
 classes :: Boolean
 classes =

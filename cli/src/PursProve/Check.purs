@@ -116,7 +116,7 @@ plainNames =
 everywhere :: String -> Regex
 everywhere pattern = unsafeRegex pattern global
 
-render :: Report -> Array { loc :: Loc, verdict :: Verdict } -> { ok :: Boolean, text :: String }
+render :: forall r. Report -> Array { loc :: Loc, verdict :: Verdict | r } -> { ok :: Boolean, text :: String }
 render report checks = { ok: null failures, text: joinWith "\n" (lines <> concatMap detail failures <> trusted) }
   where
   lines = map (\n -> "PROVED  " <> showQName n) report.proved

@@ -32,12 +32,12 @@ sumToStep n = theorem (holds (n > 0) ==> (sumTo n === n + sumTo (n - 1))) qed
 
 -- | Induction on an `Int`.
 evensIsIdentity :: Int -> Theorem
-evensIsIdentity n = theorem (evens n === n) case n == 0 of
+evensIsIdentity n = theorem (evens n === n + 0) case n == 0 of
   true -> qed
   false -> by [ evensIsIdentity (n - 1) ]
 
 countUpEmpty :: Int -> Theorem
-countUpEmpty n = theorem (holds (n <= 0) ==> (countUp n === Nil)) qed
+countUpEmpty n = theorem (holds (n + 0 <= 0) ==> (countUp n === Nil)) qed
 
 tagIsOdd :: Int -> Theorem
 tagIsOdd n = theorem (holds (n == 3) ==> (tag n === 7)) qed

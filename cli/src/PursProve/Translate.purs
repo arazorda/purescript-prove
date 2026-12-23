@@ -25,7 +25,7 @@ import Data.Tuple (Tuple(..), fst)
 import PursProve.CoreFn (Expr(..), Group, Literal(..), Module, Pos, QName(..), abstract, apply', beta, global, globals, noPos, rewrite, showQName, spine)
 import PursProve.Docs (Docs, Ty(..))
 import PursProve.Elaborate (Definition, closeRows, elaborate)
-import PursProve.Env (Env, Loaded, classFields, closure, dataDecl, fn, foralls, instanceDecl, isModel, isTransparent, mkEnv, normalType, splitArrows, splitForalls, substType, typeGroup, typeNames, typeOf, typeSpine)
+import PursProve.Env (Env, classFields, closure, dataDecl, fn, foralls, instanceDecl, isModel, isTransparent, normalType, splitArrows, splitForalls, substType, typeGroup, typeNames, typeOf, typeSpine)
 import PursProve.Measure (Measure(..), Param, isStructural, measures)
 import PursProve.RecordInstances as RecordInstances
 import PursProve.Tidy (tidy)
@@ -55,11 +55,11 @@ type M = ExceptT String (State St)
 
 -- | Every theorem in a module. The compiler gives a warning for one without a type, and
 -- | nothing says what those are, so they are found by what they are made of.
-theoremsIn :: { core :: Module, docs :: Docs } -> Array Loc
-theoremsIn { core, docs } =
+theoremsIn :: Env -> { core :: Module, docs :: Docs } -> Array Loc
+theoremsIn env { core, docs } =
   if core.name == "Proof" then []
   else concatMap _.binds core.groups # mapMaybe \b ->
-    if maybe (isTheorem b.expr) endsInTheorem (Map.lookup b.name docs.values) then Just { path: core.path, pos: b.pos, name: QName core.name b.name } else Nothing
+    if maybe (isTheorem b.expr) (endsInTheorem <<< normalType env) (Map.lookup b.name docs.values) then Just { path: core.path, pos: b.pos, name: QName core.name b.name } else Nothing
   where
   endsInTheorem = case _ of
     TForAll _ t -> endsInTheorem t
@@ -75,15 +75,15 @@ theoremsIn { core, docs } =
 theoremType :: Ty
 theoremType = TCon (QName "Proof" "Theorem")
 
-translate :: Set.Set String -> Loaded -> Array Loc -> Output
-translate models modules theorems =
+translate :: Env -> Array Loc -> Output
+translate env theorems =
   { lines: final.lines
   , assumed: final.assumed
   , rejected: mapMaybe (\(Tuple loc result) -> either (\message -> Just { loc, message }) (const Nothing) result) (zip theorems results)
   }
   where
   Tuple results final = runState (traverse (\t -> runExceptT (need (ValueNode t.name))) theorems)
-    { env: mkEnv models modules, seen: Map.empty, lines: [], assumed: [] }
+    { env, seen: Map.empty, lines: [], assumed: [] }
 
 emit :: Array Line -> M Unit
 emit new = modify_ \s -> s { lines = s.lines <> new }
@@ -293,7 +293,7 @@ shapeOf definition = go [] args definition.expr
     Just { head, tail }, Abs x body -> go (snoc named { name: x, type_: head }) tail body
     _, _ ->
       let
-        extra = mapWithIndex (\i t -> { name: "arg'" <> show i, type_: t }) todo
+        extra = mapWithIndex (\i t -> { name: "$psArg" <> show i, type_: t }) todo
       in
         { definition, vars, type_, params: named <> extra, extra, result, core: e, body: apply' e (map (Local <<< _.name) extra) }
 

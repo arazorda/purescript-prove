@@ -8,13 +8,13 @@ import Proof (Law, Theorem, by, holds, qed, theorem, (===), (==>))
 
 noOverdraft :: Int -> Account -> Theorem
 noOverdraft amount account = theorem
-  (holds (account.balance >= 0) ==> holds (balanceOf (withdraw amount account) >= 0))
+  (holds (account.balance >= 0 && account.balance <= top) ==> holds (balanceOf (withdraw amount account) >= 0))
   qed
 
 -- | True even when the sum wraps around.
 withdrawUndoesDeposit :: Int -> Account -> Theorem
 withdrawUndoesDeposit amount account = theorem
-  (holds (amount >= 0) ==> holds (amount <= (deposit amount account).balance) ==> withdraw amount (deposit amount account) === Just account)
+  (holds (amount >= 0) ==> holds (amount <= (deposit amount account).balance) ==> withdraw amount (deposit amount account) === Just (account { balance = account.balance + 0 }))
   qed
 
 sizeConcat :: forall a. Size a => List a -> List a -> Theorem

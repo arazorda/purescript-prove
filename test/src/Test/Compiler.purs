@@ -19,6 +19,7 @@ import PursProve.CoreFn (Binder(..), Expr(..), Literal(..), QName(..), apply', b
 import PursProve.Docs (Ty(..))
 import PursProve.Elaborate (closeRows, elaborate)
 import PursProve.Env (fn, foralls, mkEnv, prim, record)
+import PursProve.Explore (Kind(..), validate)
 import PursProve.Infer (infer)
 import PursProve.Lean (cacheName, modelsFailed, outputFiles)
 import PursProve.Main (openSource, parseArgs)
@@ -34,6 +35,34 @@ main = report do
   testLean
   testRunCancellation
   testMainHelpers
+  test "the explorer must account for each request exactly once" do
+    let
+      check name = { loc: { name: QName "M" name, path: "M.purs", pos: noPos }, kind: Orders }
+      result name =
+        { id: "request"
+        , check: { module: "M", name, kind: "orders", limit: 5 }
+        , verdict: "checked"
+        , reason: "checked"
+        , text: "1 order"
+        , replay: Nothing
+        , discovered: 0
+        , expanded: 0
+        }
+      a = result "a"
+      b = result "b"
+      verify = validate "request" { orders: 5, states: 4, samples: 0, seed: 1 } [ check "a", check "b" ]
+    holds "complete" (isRight (verify [ a, b ]))
+    for_
+      [ [ a ]
+      , [ a, a ]
+      , [ a, b, b ]
+      , [ b, a ]
+      , [ a, b { id = "other" } ]
+      , [ a, b { verdict = "unknown" } ]
+      , [ a, b { check { kind = "states" } } ]
+      ]
+      \batch ->
+        holds "reject missing, duplicate, extra, reordered or mismatched results" (isLeft (verify batch))
 
 testCoreFn :: Aff Unit
 testCoreFn = test "CoreFn scoping, substitution, and beta reduction" do

@@ -10,7 +10,7 @@ export const numbered = (lines) => {
 
 // Numbers that are the same each time for a seed. Returns one below `n`.
 export const generator = (seed) => {
-  let state = 1 + (seed % 2147483646);
+  let state = 1 + ((seed % 2147483646 + 2147483646) % 2147483646);
   const next = () => (state = (state * 48271) % 2147483647);
   // The first ones are small if the seed is.
   for (let i = 0; i < 5; i++) next();

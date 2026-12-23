@@ -12,7 +12,7 @@ import Library (addTwo, lengthOf, total)
 import Proof (Theorem, by, claim, holds, qed, theorem, (===))
 
 countFrom :: forall a. Int -> List a -> Theorem
-countFrom n xs = theorem (foldl (\acc _ -> acc + 1) n xs === n + lengthOf xs) case xs of
+countFrom n xs = theorem (foldl (\acc _ -> acc + 1) (n + 0) xs === n + lengthOf xs) case xs of
   Nil -> qed
   _ : rest -> by [ countFrom (n + 1) rest, countFrom 1 rest ]
 

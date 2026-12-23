@@ -1,7 +1,7 @@
 -- | Programs that run in several processes, for an `EveryOrder`. A process can crash, the
 -- | network can split between processes, and what is sent between two of them can get lost,
 -- | duplicated, or come late.
-module Proof.Network (Process, crash, later, newProcess, onCrash, outside, partition, request, requestUnreliably, resumeHere, start) where
+module Proof.Network (Process, crash, later, newProcess, newResourceId, onCrash, outside, partition, request, requestUnreliably, resumeHere, start) where
 
 import Prelude
 
@@ -80,6 +80,9 @@ foreign import resumeHere :: Effect (Effect Unit -> Effect Unit)
 -- | What happens on the outside when the process that runs this crashes, such as closing its
 -- | connection. The result takes that back.
 foreign import onCrash :: Effect Unit -> Effect (Effect Unit)
+
+-- | Unique within one explored execution, for opaque resource handles.
+foreign import newResourceId :: Effect Int
 
 foreign import newProcessImpl :: String -> Effect Process
 foreign import nameOf :: Process -> String

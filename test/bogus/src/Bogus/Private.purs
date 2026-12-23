@@ -5,7 +5,7 @@ import Prelude
 import Proof (Theorem, qed, theorem, (===))
 
 visible :: Int -> Theorem
-visible n = theorem (n + 0 === n) qed
+visible n = theorem (n + 0 === 0 + n) qed
 
 private :: Int -> Theorem
 private n = theorem (n === 0) qed

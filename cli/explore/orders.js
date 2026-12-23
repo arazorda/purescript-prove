@@ -10,15 +10,14 @@
 //
 // Loading this replaces timers, the clock and random numbers, so it has to come before
 // the code to check.
-import { format } from "node:util";
+import { installRuntime } from "./runtime.js";
 import { Clock } from "./clock.js";
 import { count, generator, message, numbered, shorten } from "./common.js";
 
 const MAX_STEPS = 1000;
 const MAX_MINIMIZE_RUNS = 100;
-const START_OF_TIME = Date.UTC(2000, 0, 1);
 
-const { setImmediate: realSetImmediate, Date: RealDate } = globalThis;
+const { setImmediate: realSetImmediate } = globalThis;
 
 // Lets promises settle between two steps, and has Node report those that nobody handles.
 // Going through the event loop does that too, but takes most of the time. This does nothing
@@ -29,7 +28,18 @@ if (typeof process._tickCallback !== "function") {
 const settle = () => process._tickCallback();
 
 // What a step reads and writes: a Map from what it is to whether it writes.
-const clash = (a, b) => a.has(EVERYTHING) || b.has(EVERYTHING) || [...a].some(([cell, writes]) => b.has(cell) && (writes || b.get(cell)));
+// Race detection calls this for pairs of steps. Scan the smaller map
+// directly and stop at the first conflict.
+const clash = (a, b) => {
+  if (a.has(EVERYTHING) || b.has(EVERYTHING)) return true;
+  const small = a.size <= b.size ? a : b;
+  const large = small === a ? b : a;
+  for (const [cell, writes] of small) {
+    const other = large.get(cell);
+    if (other !== undefined && (writes || other)) return true;
+  }
+  return false;
+};
 const EVERYTHING = "everything";
 
 // Whether the process has crashed since. What was going on in it never goes on then.
@@ -39,6 +49,7 @@ class Run {
   clock = new Clock();
   pending = [];
   created = 0;
+  resources = 0;
   // How many events have each label.
   labels = new Map();
   choices = [];
@@ -100,12 +111,12 @@ class Run {
     if (before) {
       if (before.kind !== "choose" || before.seen !== seen) this.end(UNREPEATABLE);
       this.choices.push(before);
-      const taken = before.taken < options.length ? before.taken : 0;
+      const taken = before.taken >= 0 && before.taken < options.length ? before.taken : 0;
       this.replay.push(taken);
       return taken;
     }
     const wanted = this.given?.[at] ?? this.choose(options.length);
-    const taken = wanted < options.length ? wanted : 0;
+    const taken = wanted >= 0 && wanted < options.length ? wanted : 0;
     this.choices.push({ kind: "choose", seen, count: options.length, taken, next: 1 });
     this.replay.push(taken);
     return taken;
@@ -120,10 +131,10 @@ class Run {
     if (before) {
       if (before.kind !== "step" || before.seen !== seen) this.end(UNREPEATABLE);
       this.choices.push(before);
-      return before.taken < awake.length ? before : { ...before, taken: 0 };
+      return before.taken >= 0 && before.taken < awake.length ? before : { ...before, taken: 0 };
     }
     const wanted = this.given?.[at] ?? this.choose(awake.length);
-    const taken = wanted < awake.length ? wanted : 0;
+    const taken = wanted >= 0 && wanted < awake.length ? wanted : 0;
     const chosenId = awakeIds[taken];
     const frame = {
       kind: "step",
@@ -195,14 +206,14 @@ class Run {
     }
     if (possible.length === 0) return this.end("never ends, as nothing is left that could wake it up (something real, such as a file, doesn't count)");
     if (this.fired === MAX_STEPS) return this.end(`still going after ${MAX_STEPS} steps`);
-    const possibleIds = new Set(possible.map((p) => p.event.id));
-    const awake = possible.filter((p) => !this.asleep.has(p.event.id));
+    const possibleIds = this.skip ? new Set(possible.map((p) => p.event.id)) : null;
+    const awake = this.asleep.size === 0 ? possible : possible.filter((p) => !this.asleep.has(p.event.id));
     if (awake.length === 0) {
       this.finalPossibleIds = possibleIds;
       return this.end(TRIED);
     }
     const awakeIds = awake.map((p) => p.event.id);
-    const asleepIds = this.skip ? new Set(this.asleep.keys()) : null;
+    const asleepIds = this.skip && awake.length > 1 && this.asleep.size ? new Set(this.asleep.keys()) : null;
     const choiceIndex = awake.length > 1 ? this.choices.length : -1;
     const frame = this.pickStep(awake, awakeIds);
     const chosen = awake[frame.taken];
@@ -214,8 +225,8 @@ class Run {
       }
     }
     this.clock.accept(chosen.attempt);
-    this.stepIndex = this.trace.length;
-    this.trace.push({
+    this.stepIndex = this.skip ? this.trace.length : -1;
+    if (this.skip) this.trace.push({
       eventId: chosen.event.id,
       kind: chosen.event.kind,
       createdBy: chosen.event.createdBy,
@@ -235,13 +246,18 @@ class Run {
     const { touched } = this;
     this.touched = new Map();
     for (const { name, condition } of this.conditions) this.guard(() => condition() || this.end(`"${name}" doesn't hold`));
-    // What the conditions see has to come in every order.
-    const seen = new Map([...this.watched, ...this.touched]);
-    if (this.conditions.length > 0 && clash(seen, touched)) {
-      touched.set("conditions", true);
-      for (const cell of this.touched.keys()) if (!touched.has(cell)) touched.set(cell, false);
+    if (!this.skip) return;
+    if (this.conditions.length) {
+      // Writing observers can distinguish even otherwise independent steps.
+      for (const writes of this.touched.values()) if (writes) touched.set(EVERYTHING, true);
+      const seen = new Map(this.watched);
+      for (const [cell, writes] of this.touched) seen.set(cell, writes);
+      if (clash(seen, touched)) {
+        touched.set("conditions", true);
+        for (const cell of this.touched.keys()) if (!touched.has(cell)) touched.set(cell, false);
+      }
+      this.watched = this.touched;
     }
-    this.watched = this.touched;
     if (this.stepIndex >= 0) {
       this.trace[this.stepIndex].touched = touched;
       this.tried?.set(this.last.id, touched);
@@ -282,113 +298,8 @@ const UNREPEATABLE =
 const TRIED = "goes on like another order";
 
 let current = new Run();
-// The cell of each `Ref`.
-const refs = new WeakMap();
-// How many handles Node has open when nothing is going on.
 let quiet = 0;
-
-const timer = (kind, run, after, args, every) => {
-  // Node takes what doesn't fit for 1.
-  const time = after > 2 ** 31 - 1 ? 1 : Math.max(0, Math.trunc(after) || 0);
-  return current.add({ kind, label: `the ${every ? "interval" : "delay"} of ${time} ms is over`, after: time, every, run: () => run(...args) });
-};
-globalThis.setTimeout = (run, after, ...args) => timer("timer", run, after, args, false);
-globalThis.setInterval = (run, after, ...args) => timer("timer", run, after, args, true);
-globalThis.setImmediate = (run, ...args) => timer("immediate", run, 0, args, false);
-globalThis.clearTimeout = globalThis.clearInterval = globalThis.clearImmediate = (id) => current.remove(id);
-
-// Node can't go on after an error in one of these.
-const { nextTick } = process;
-process.nextTick = (run, ...args) => nextTick(() => current.guard(() => run(...args)));
-
-function FakeDate(...args) {
-  if (!new.target) return new RealDate(FakeDate.now()).toString();
-  return Reflect.construct(RealDate, args.length === 0 ? [FakeDate.now()] : args, new.target);
-}
-FakeDate.prototype = RealDate.prototype;
-Object.setPrototypeOf(FakeDate, RealDate);
-FakeDate.now = () => {
-  current.touch(EVERYTHING, true);
-  return START_OF_TIME + current.clock.read();
-};
-globalThis.Date = FakeDate;
-performance.now = () => Date.now() - START_OF_TIME;
-// The same numbers in each run.
-Math.random = () => {
-  current.touch(EVERYTHING, true);
-  current.random = (current.random * 48271) % 2147483647;
-  return current.random / 2147483647;
-};
-for (const name of ["log", "info", "warn", "error", "debug"]) {
-  console[name] = (...args) => current.story.push({ text: `logs ${JSON.stringify(format(...args))}` });
-}
-for (const name of ["uncaughtException", "unhandledRejection"]) process.on(name, (error) => current.end(`nothing catches "${message(error)}"`));
-
-globalThis[Symbol.for("purs-prove.explorer")] = {
-  anyTime(name, done) {
-    const run = current;
-    const id = run.add({ kind: "step", label: name, run: done });
-    return () => run.remove(id);
-  },
-  cell: (place) => current.cell(place),
-  touch: (cell, writes) => current.touch(cell, writes),
-  // These take what is, or may be, a `Ref`, and give it back.
-  made(ref, place) {
-    refs.set(ref, current.cell(place));
-    return ref;
-  },
-  read(ref) {
-    const cell = refs.get(ref);
-    if (cell !== undefined) current.touch(cell, false);
-    return ref;
-  },
-  write(ref) {
-    current.touch(refs.get(ref) ?? EVERYTHING, true);
-    return ref;
-  },
-  untilQuiet(done) {
-    const run = current;
-    const id = run.add({ kind: "quiet", label: "nothing else happens", run: done });
-    return () => run.remove(id);
-  },
-  context: () => current.context,
-  isGone: () => isGone(current.context),
-  // Runs it as part of that. Does nothing if its process has crashed since.
-  within(context, run) {
-    if (context.process) current.touch(context.process.cell, false);
-    if (isGone(context)) return;
-    const before = current.context;
-    current.context = context;
-    try {
-      run();
-    } finally {
-      current.context = before;
-    }
-  },
-  crash(process) {
-    current.touch(process.cell, true);
-    // Before anything else, as what follows can wake others in the same process.
-    process.epoch++;
-    for (const e of current.pending) if (e.context.process === process) current.remove(e.id);
-    for (const run of process.crashed.splice(0)) run();
-  },
-  choose(name, shown) {
-    if (shown.length === 0) {
-      const error = `"${name}" has nothing to choose from`;
-      current.end(error);
-      throw new Error(error);
-    }
-    const labels = shown.map((s) => `${name}: ${s}`);
-    current.touch(EVERYTHING, true);
-    const taken = current.pickChoose(labels);
-    current.story.push({ event: { label: labels[taken] } });
-    return taken;
-  },
-  always(name, condition) {
-    current.touch(EVERYTHING, true);
-    current.conditions.push({ name, condition });
-  },
-};
+installRuntime(() => current, EVERYTHING, isGone);
 
 const runOnce = (test, options = {}) => {
   const run = (current = new Run(options));
@@ -428,10 +339,13 @@ const sample = (test, samples, random) => {
 
 // Source-DPOR race detection: adds backtrack entries to choice frames where a later step
 // races with (or is disabled by) the step that was taken.
+const stepBits = [];
 const addRaces = (run, stack) => {
   const { trace, outcome, finalPossibleIds } = run;
   const n = trace.length;
   const hb = new Array(n);
+  // One mask per position, shared across all runs and bounded by MAX_STEPS.
+  while (stepBits.length < n) stepBits.push(1n << BigInt(stepBits.length));
 
   // Disabling races: step i disabled an awake alternative q, or ended before q ran.
   for (let i = 0; i < n; i++) {
@@ -441,7 +355,13 @@ const addRaces = (run, stack) => {
     const nextPossible = i + 1 < n ? trace[i + 1].possibleIds : outcome === TRIED ? finalPossibleIds : null;
     const disables = (q) => step.possibleIds.has(q) && !nextPossible?.has(q);
     // What is asleep never happens in this run then, so that nothing later can race with it.
-    if ([...step.asleepIds].some(disables)) for (const id of step.awakeIds) frame.backtrack.add(id);
+    if (step.asleepIds) {
+      for (const id of step.asleepIds) {
+        if (!disables(id)) continue;
+        for (const awake of step.awakeIds) frame.backtrack.add(awake);
+        break;
+      }
+    }
     for (const q of step.awakeIds) {
       if (q !== step.eventId && disables(q)) frame.backtrack.add(q);
     }
@@ -452,7 +372,7 @@ const addRaces = (run, stack) => {
     const stepJ = trace[j];
     let anc = 0n;
     for (let i = j - 1; i >= 0; i--) {
-      const bitI = 1n << BigInt(i);
+      const bitI = stepBits[i];
       if ((anc & bitI) !== 0n) continue;
       const stepI = trace[i];
       const enables = stepJ.createdBy === i || (stepI.kind !== "quiet" && stepJ.kind === "quiet");
@@ -473,10 +393,10 @@ const addRaces = (run, stack) => {
         if (k < j && (hb[k] & bitI) !== 0n) continue;
         const deps = k < j ? hb[k] : ancBeforeI;
         const isInitial = (deps & vMask) === 0n;
-        vMask |= 1n << BigInt(k);
+        vMask |= stepBits[k];
         if (!isInitial) continue;
         const id = trace[k].eventId;
-        if (frame.backtrack.has(id) || stepI.asleepIds.has(id)) {
+        if (frame.backtrack.has(id) || stepI.asleepIds?.has(id)) {
           satisfied = true;
           break;
         }
@@ -522,9 +442,20 @@ const advance = (stack) => {
 //
 // `test` takes what to do when it fails and when it ends with a Boolean, and returns
 // the effect that starts it.
-const search = (test, { limit, skip = false, samples = 0, seed = 1 }) => {
+const search = (test, { limit, skip = false, samples = 0, seed = 1, replay = null }) => {
   quiet = process.getActiveResourcesInfo().length;
-  const failed = (text) => ({ verdict: "failed", text });
+  const failed = (text, reason = "limit") => ({ verdict: "failed", text, reason });
+  const counterexample = (run) => ({
+    ...failed(run.shown(), run.fired >= MAX_STEPS ? "step-limit" : run.outcome === UNREPEATABLE ? "unrepeatable" : "counterexample"),
+    replay: run.replay.join(",") || "start",
+  });
+  if (replay !== null) {
+    if (!/^(start|\d+(,\d+)*)$/.test(replay)) return failed("Invalid replay schedule", "invalid-replay");
+    const given = replay === "start" ? [] : replay.split(",").map(Number);
+    const run = runOnce(test, { given });
+    if (run.replay.join(",") !== given.join(",")) return failed("Schedule does not match the check", "invalid-replay");
+    return run.outcome === "" ? { verdict: "sampled", text: "1 replayed order" } : counterexample(run);
+  }
   let runs = 0;
   let orders = 0;
   let stack = [];
@@ -533,14 +464,14 @@ const search = (test, { limit, skip = false, samples = 0, seed = 1 }) => {
       const amount = count(orders, "order");
       if (samples === 0) return failed(`not finished: it holds in the first ${amount}, but there are more. Make it smaller, raise \`--orders\`, or try some of the others with \`--samples\``);
       const found = sample(test, samples, generator(seed));
-      return found ? failed(found.shown()) : { verdict: "sampled", text: `${amount} and ${count(samples, "random run")}` };
+      return found ? counterexample(found) : { verdict: "sampled", text: `${amount} and ${count(samples, "random run")}` };
     }
     const run = runOnce(test, { stack, skip });
     runs++;
     if (run.outcome !== TRIED) orders++;
-    if (run.outcome !== "" && run.outcome !== TRIED) return failed(minimize(test, run).shown());
+    if (run.outcome !== "" && run.outcome !== TRIED) return counterexample(minimize(test, run));
     stack = run.choices;
-    if (skip) addRaces(run, stack);
+    if (skip && stack.some((choice) => choice.kind === "step")) addRaces(run, stack);
     if (!advance(stack)) break;
   }
   return { verdict: "checked", text: count(orders, "order") };

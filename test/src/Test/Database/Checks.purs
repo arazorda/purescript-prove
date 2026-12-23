@@ -6,7 +6,7 @@ import Prelude
 import Control.Alt ((<|>))
 import Control.Parallel (parSequence_, parTraverse_, parallel, sequential)
 import Data.Array (all, length, null)
-import Data.Either (Either(..), isRight)
+import Data.Either (Either(..), isLeft, isRight)
 import Data.Foldable (for_, sum)
 import Data.String (Pattern(..), contains)
 import Data.Tuple (Tuple(..))
@@ -25,6 +25,38 @@ import Test.Report (equal, holds, report, test)
 main :: Effect Unit
 main = report do
   let options = { limit: 10000, samples: 0, seed: 1, skip: true }
+
+  test "ownership, transaction lifetime and initial keys" do
+    { verdict, text } <- explore options $ everyOrder do
+      a <- newDatabase
+      b <- newDatabase
+      t <- table b "letters" identity [] []
+      wrong <- attempt $ transaction a ReadCommitted \tx -> insert tx t 1
+      ended <- transaction b ReadCommitted pure
+      stale <- attempt (insert ended t 2)
+      staleSave <- attempt (savepoint ended (pure unit))
+      duplicate <- attempt (table b "letters" identity [] [ 1, 1 ])
+      secondary <- attempt (table b "letters" _.id [ unique _.email ] [ { id: 1, email: "a" }, { id: 2, email: "a" } ])
+      found <- liftEffect (rows t)
+      pure (isLeft wrong && isLeft stale && isLeft staleSave && isLeft duplicate && isLeft secondary && null found)
+    equal text "checked" verdict
+
+  test "waiting upsert never restores a finished writer's lock" do
+    for_ [ false, true ] \commit -> for_ [ false, true ] \skip -> do
+      { verdict, text } <- explore options { limit = 200, skip = skip } $ everyOrder do
+        db <- newDatabase
+        t <- table db "users" _.id [ uniqueNamed "email" _.email ] []
+        let tx = transaction db ReadCommitted
+        writer <- forkAff $ attempt $ tx \a -> do
+          insert a t { id: 1, email: "b" }
+          tx \b -> insert b t { id: 2, email: "a" }
+          unless commit (throwError (error "abort original"))
+        _ <- attempt $ tx \c -> void $ upsertOn c t "email" { id: 1, email: "a" } identity
+        _ <- joinFiber writer
+        _ <- tx \d -> void $ insertIfNew d t { id: 1, email: "c" }
+        found <- liftEffect (rows t)
+        pure (not (null found))
+      equal text "checked" verdict
 
   test "a read-only serializable transaction does not make later ones fail" do
     { verdict, text } <- explore options $ everyOrder do

@@ -52,7 +52,7 @@ import Prelude
 import Data.Array (all, any, deleteAt, filter, find, findIndex, foldM, head, index, length, mapMaybe, mapWithIndex, nub, null, partition, reverse, snoc, updateAt, (:))
 import Data.Either (Either(..), either)
 import Data.Foldable (for_)
-import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
+import Data.Maybe (isNothing, Maybe(..), fromMaybe, isJust, maybe)
 import Data.Traversable (sequence)
 import Effect (Effect)
 import Effect.Aff (Aff, effectCanceler, makeAff)
@@ -193,7 +193,8 @@ runDeleteHandlers handlers deleted undo extraChecks = foldM step (Right unit) ha
   step (Left v) _ = pure (Left v)
   step (Right _) h = h deleted undo extraChecks
 
--- | A database of its own. Requests that outlive a crashing process always run outside any `Process`.
+-- | Transport settings for batches. Tables own their rows and can be used
+-- | through different transports. Requests that outlive a crashing process always run outside any `Process`.
 newDatabase :: Aff Database
 newDatabase = pure (Database { losesAnswers: false })
 
@@ -422,21 +423,31 @@ updateFromReturning :: forall a row. Query a -> Table row -> (a -> row -> Boolea
 updateFromReturning query t wanted f = change query t (computeUpdate t wanted f)
 
 computeUpdate :: forall a row. Table row -> (a -> row -> Boolean) -> (a -> row -> row) -> a -> Array row -> Either String (Either Violation { now :: Array row, touched :: Boolean, result :: Array row })
-computeUpdate t@(Table { uniques }) wanted f a before =
+computeUpdate t@(Table { uniques, checks }) wanted f a before =
   let
     all' = before # mapWithIndex \nth old -> if wanted a old then { nth, old, new: f a old, isWanted: true } else { nth, old, new: old, isWanted: false }
     changing = filter _.isWanted all'
-    others row = filter (\other -> other.nth /= row.nth) all'
-    takesPlace row = others row # any \other -> uniques # any \u -> u.same row.new other.old && not (u.same other.new other.old)
-    first row = broken t (map _.old (others row)) row.new
-    after done row = broken t (map (\other -> if other.nth == done.nth then other.new else other.old) (others row)) row.new
-    violations = nub do
-      row <- changing
-      case first row of
-        Just violation -> [ violation ]
-        Nothing -> mapMaybe (after row) (filter (\other -> other.nth /= row.nth) changing)
+    -- If an existing conflict can disappear, the result depends on order.
+    -- Otherwise each unique constraint only needs its original conflict
+    -- flag and a comparison with the one new row that could precede it.
+    takesPlace row = all' # any \other -> other.nth /= row.nth && any (\u -> u.same row.new other.old && not (u.same other.new other.old)) uniques
+    prepare row =
+      { row
+      , check: find (\c -> not (c.holds row.new)) checks
+      , keys: uniques <#> \u -> { name: u.name, same: u.same row.new, conflict: any (\other -> other.nth /= row.nth && u.same row.new other.old) all' }
+      }
+    conflictAfter prior item = case item.check of
+      Just { name } -> Just (Check name)
+      Nothing -> Unique <<< _.name <$> find (\u -> u.conflict || maybe false u.same prior) item.keys
+    violations | null uniques = if null checks then [] else nub (mapMaybe (broken t [] <<< _.new) changing)
+    violations | otherwise = nub do
+      let prepared = map prepare changing
+      let possibleFirst = filter (isNothing <<< conflictAfter Nothing) prepared
+      item <- prepared
+      let earlier = filter (\done -> done.row.nth /= item.row.nth) possibleFirst
+      nub (mapMaybe (\prior -> conflictAfter prior item) ([ Nothing ] <> map (Just <<< _.row.new) earlier))
   in
-    if any takesPlace changing || length violations > 1 then Left "it depends on which row this update changes first, and SQLite doesn't promise an order"
+    if (not (null uniques) && any takesPlace changing) || length violations > 1 then Left "it depends on which row this update changes first, and SQLite doesn't promise an order"
     else Right case head violations of
       Just violation -> Left violation
       Nothing -> Right { now: map _.new all', touched: not (null changing), result: map _.new changing }

@@ -20,7 +20,7 @@ export const pretendingImpl = (version) => (run) => async () => {
   const folder = mkdtempSync(join(tmpdir(), "purs-prove-"));
   const { PATH } = process.env;
   const program = join(folder, "purs-backend-es");
-  writeFileSync(program, `#!/bin/sh\necho ${version}\n`);
+  writeFileSync(program, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo " + version + "; else mkdir -p \"$5\"; touch \"$5/runtime.js\"; fi\n");
   chmodSync(program, 0o755);
   process.env.PATH = `${folder}:${PATH}`;
   try {

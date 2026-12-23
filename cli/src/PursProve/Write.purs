@@ -119,7 +119,7 @@ typeText env t = case typeSpine t of
   _ -> throwError "this kind of type isn't supported"
   where
   constructor name = case name of
-    QName "Prim" "Int" -> pure "_root_.Int32"
+    QName "Prim" "Int" -> pure "_root_.JSInt"
     QName "Prim" "Number" -> pure "_root_.Float"
     QName "Prim" "Boolean" -> pure "_root_.Bool"
     QName "Prim" "String" -> pure "(_root_.List _root_.UInt16)"
@@ -234,7 +234,7 @@ literal ctx = case _ of
     new <- traverse (fieldText ctx) fields
     pure ("({ " <> joinWith ", " new <> " } : " <> applied (recordName labels) (map (const "_") labels) <> ")")
   BoolLit b -> pure (show b)
-  IntLit n -> pure ("(" <> n <> " : _root_.Int32)")
+  IntLit n -> pure ("(_root_.JSInt.word (" <> n <> " : _root_.Int32))")
   NumberLit n -> pure ("(" <> String.replaceAll (Pattern "+") (Replacement "") (toString n) <> " : _root_.Float)")
   -- Strings are UTF-16 code units, which Lean's own strings are not.
   StringLit s -> pure ("([" <> joinWith ", " (map (show <<< fromEnum) (toCharArray s)) <> "] : _root_.List _root_.UInt16)")
@@ -255,15 +255,43 @@ caseOf ctx scrutinees alts = case scrutinees, alts of
   _, [] -> uncovered
   _, _ -> do
     texts <- traverse (expression ctx) scrutinees
-    arms <- for (mapWithIndex Tuple alts) \(Tuple i alt) -> do
-      { patterns, tests } <- patternsOf ctx.env alt.binders
-      let next _ = caseOf ctx scrutinees (filter isPlain (Array.take i alts) <> Array.drop (i + 1) alts)
-      body <- guarded alt.bodies next
-      whole <- if null tests then pure body else conditional (joinWith " ∧ " tests) body <$> next unit
-      pure ("| " <> joinWith ", " patterns <> " => " <> whole)
     let seen = mapWithIndex (\i text -> if ctx.remember then "SEEN" <> show i <> " : " <> text else text) texts
-    pure ("(match " <> joinWith ", " seen <> " with " <> joinWith " " arms <> ")")
+    let
+      match arms = "(match " <> joinWith ", " seen <> " with " <> joinWith " " arms <> ")"
+      -- Bind the continuation outside the arm so pattern variables cannot
+      -- shadow free variables in later alternatives. Each suffix occurs once.
+      compile index plain remaining = case Array.span isPlain remaining of
+        { init, rest } -> do
+          prefix <- traverse (\alt -> arm alt (\_ -> uncovered)) init
+          case uncons rest of
+            Nothing -> if null prefix then uncovered else pure (match (plain <> prefix))
+            Just { head, tail } -> do
+              let name = "NEXT" <> show index
+              let next _ = pure ("(" <> name <> " ())")
+              current <- arm head next
+              fallback <- compile (index + 1) (plain <> prefix) tail
+              let wildcard = "| " <> joinWith ", " (map (const "_") texts) <> " => " <> name <> " ()"
+              let
+                total = Array.all
+                  ( \b -> case b of
+                      NullBinder -> true
+                      VarBinder _ -> true
+                      LitBinder (IntLit _) -> true
+                      LitBinder (StringLit _) -> true
+                      LitBinder (NumberLit _) -> true
+                      LitBinder (CharLit _) -> true
+                      _ -> false
+                  )
+                  head.binders
+              let arms = plain <> prefix <> [ current ] <> (if total then [] else [ wildcard ])
+              pure ("(let " <> name <> " := fun (_ : Unit) => " <> fallback <> "; " <> match arms <> ")")
+    compile 0 [] alts
   where
+  arm alt next = do
+    { patterns, tests } <- patternsOf ctx.env alt.binders
+    body <- guarded alt.bodies next
+    whole <- if null tests then pure body else conditional (joinWith " ∧ " tests) body <$> next unit
+    pure ("| " <> joinWith ", " patterns <> " => " <> whole)
   uncovered = throwError "a `case` that doesn't cover everything isn't supported"
   conditional test yes no = "(if " <> test <> " then " <> yes <> " else " <> no <> ")"
   isPlain alt = any (isNothing <<< _.guard) alt.bodies && not (any isTest (concatMap binders alt.binders))
@@ -297,7 +325,7 @@ pattern env fresh = case _ of
     ArrayLit bs -> nested bs \ps -> "[" <> joinWith ", " ps <> "]"
     RecordLit [] -> pure { text: "_", tests: [] }
     RecordLit fields -> nested (map snd fields) \ps -> "{ " <> joinWith ", " (zipWith (\(Tuple label _) p -> quote label <> " := " <> p) fields ps) <> ", .. }"
-    IntLit n -> test " = " (IntLit n)
+    IntLit n -> test " == " (IntLit n)
     -- Unlike `=`, this says that 0.0 and -0.0 are the same, as JavaScript does.
     NumberLit n -> test " == " (NumberLit n)
     StringLit s -> test " = " (StringLit s)
@@ -349,7 +377,7 @@ proof env = map _.steps <<< go 1 "  "
       { head: Global pos (QName "Proof" "by"), args: [ Lit (ArrayLit used) ] } -> do
         named <- for (mapWithIndex Tuple used) \(Tuple i fact) -> do
           text <- expression ctx fact
-          pure { text: indent <> "have used" <> show (i + 1) <> " := " <> text, pos: exprPos fact }
+          pure { text: indent <> "have USED" <> show (i + 1) <> " := " <> text, pos: exprPos fact }
         pure { next, steps: snoc named { text: indent <> "ps_close", pos } }
       { head: Global pos (QName "Proof" "claim"), args: [ law, reason1, reason2 ] } -> do
         lawText <- expression ctx law
@@ -358,6 +386,6 @@ proof env = map _.steps <<< go 1 "  "
         rest <- go first.next indent reason2
         pure
           { next: rest.next
-          , steps: [ { text: indent <> "have claim" <> show next <> " : ps_any% " <> lawText <> " := by", pos: claimPos } ] <> first.steps <> rest.steps
+          , steps: [ { text: indent <> "have CLAIM" <> show next <> " : ps_any% " <> lawText <> " := by", pos: claimPos } ] <> first.steps <> rest.steps
           }
       _ -> throwError "a proof must be built from `case`, `claim`, `qed` and `by [...]`"

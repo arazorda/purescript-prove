@@ -166,6 +166,49 @@ for `UPDATE stock SET left = left - 1 WHERE left > 0`, the check passes.
 It exits with 1 if anything fails, so in CI it is one more step. Pass module names to check
 only those, and `--help` for the options.
 
+## Running in CI
+
+Use the same package selection and backend for inventory, checking and replay.
+
+~~~sh
+npx purs-prove -p my-app --list --json > inventory.json
+npx purs-prove -p my-app --strict --jobs 4 --timeout 60000 --json > results.json
+npx purs-prove -p my-app --check Cart.Checks.race --no-skip
+npx purs-prove -p my-app --check Cart.Checks.race --replay 1,0
+~~~
+
+Compare the inventory against the names you expect in CI. Each result has a name, kind,
+source path and position, verdict, reason, text, foreign assumptions, partial definitions
+and an optional replay schedule. The report records the backend, limits, seed, settings,
+stage timings in milliseconds, `compileHit` for PureScript and `cacheHits` for Lean
+including the model. The top-level
+`discovered`, `attempted` and `finished` count selected declarations, executions and
+completed verdicts respectively. Inventory runs execute none. Limits, timeouts and
+execution errors leave work unfinished. State results also give the numbers of states
+discovered and fully expanded during the exhaustive phase.
+
+`--strict` combines `--fail-on-sampled`, `--fail-on-assumptions` and `--fail-on-partial`.
+Repeat `--allow Module.function` for individual foreign or partial dependencies you accept.
+Policy failures appear in `rejected`. Exit 0 means success, 1 a failed obligation or policy,
+and 2 a CLI or build error. Interruption is reported as `cancelled` in JSON mode.
+
+Every invocation discovers the current module graph. The CLI skips compilation when
+the compiler version, live sources, foreign JavaScript, opened copies and generated
+artifacts match the previous run. It still runs every selected runtime check.
+
+`--jobs` limits the combined number of Lean processes and check workers. With more
+than one slot, proofs and checks can overlap, so stage times can add up to more than
+the elapsed time. Past durations help start longer checks first. Reports stay in
+discovery order.
+`--timeout` is per worker in milliseconds and defaults to 0 (disabled). Concurrent runs
+need distinct `--output` directories. If a hard kill leaves `.prove/writer.lock`, check
+the PID in the lock and any child processes before removing it.
+
+`--no-skip` disables schedule reduction for small reference searches. A failing order
+prints a `--replay` argument. It records zero-based choices, including explicit `choose`
+calls, or `start` for no choices. Replay one check against the same source and options.
+A passing replay is a sample. A mismatch in choice counts or bounds fails the run.
+
 ## Writing theorems
 
 A theorem is a function. Its arguments are what it holds for, so it is proved for
@@ -189,7 +232,7 @@ An `Int` that counts towards a bound also gets smaller:
 
 ```purescript
 evensIsIdentity :: Int -> Theorem
-evensIsIdentity n = theorem (evens n === n) case n == 0 of
+evensIsIdentity n = theorem (evens n === n + 0) case n == 0 of
   true -> qed
   false -> by [ evensIsIdentity (n - 1) ]
 ```
@@ -261,6 +304,13 @@ small and use `choose`. When two steps touch nothing of the same, such as two `R
 tries one order of the two, and those are the orders it counts. It stops at 100,000 and then
 counts as failed, which `--orders` changes.
 
+An order can fire up to 1,000 scheduled steps. Synchronous loops need the worker
+timeout. `always` runs after registration and between steps. Keep observers synchronous
+and prefer reads. Writes to watched cells force conservative scheduling. The main
+result ends the order after the current step settles. The explorer also drains immediate
+one-shot error timers from `Aff` up to the step cap. It does not wait for arbitrary
+background work. Join fibers or use `untilQuiet` before returning when that work matters.
+
 To see what steps touch, it watches `Ref`, `AVar`, `Aff` and `ST`. If a check loads other
 JavaScript that could keep something, such as a database driver, it tries every order after
 all and says so. That can be a thousand times as many, so keep what a check needs in modules
@@ -320,6 +370,9 @@ newWorld = do
       , ...
       }
 ```
+
+Use a transaction only inside its callback, with tables from the same database.
+Initial rows must satisfy every primary and secondary unique key.
 
 The rest is your own code. It has to get to its database through something like this
 `services`, which is made from SQL in your application and from this in checks. The SQL itself
@@ -403,9 +456,11 @@ Some things to know:
   `CASE WHEN`, use standard PureScript functions (`Array.length`, `Foldable.sum`, `if`/`case`)
   over `from t` and inside `update`. A check fails if an update depends on which row changes first,
   such as `SET nth = nth + 1` where `nth` is unique.
-- **`insertIfNew` is `ON CONFLICT DO NOTHING`, not `INSERT OR IGNORE`.** `INSERT OR IGNORE` in
-  SQLite also swallows `CHECK` and `FOREIGN KEY` violations, whereas `insertIfNew` only ignores
-  `UNIQUE` conflicts.
+- **`insertIfNew` uses `ON CONFLICT DO NOTHING`.** It ignores uniqueness conflicts.
+  SQLite's `INSERT OR IGNORE` also skips rows that violate `CHECK`. Foreign key
+  violations still fail when foreign keys are enabled.
+- **`Proof.Turso.Database` configures transport.** Tables own the data. Using another
+  transport to send a batch still refers to those same tables.
 - **Subqueries are read before the statement changes anything.** In SQL, one in `SET` that is about
   both the row and its own table sees the rows that have changed already.
 
@@ -428,6 +483,9 @@ and versioned key-value stores (`Proof.KV`):
 | `newStore`, `get`, `put`, `putWithTtl` | Versioned key-value entries with optional TTL expiry (`AnyTime` or `AfterMs`) |
 | `putIfAbsent`, `compareAndSet`, `compareAndDelete` | Atomic conditional inserts, CAS/ETag updates, and deletes (plus `*WithTtl` variants) |
 | `delete`, `snapshot`, `entries` | Remove keys or inspect final store contents |
+
+A delivery lease belongs to the queue that issued it. Versions belong to their store.
+Using either on another resource fails without changing either resource.
 
 ## State machines
 
@@ -482,16 +540,22 @@ An action that isn't possible returns the state as it was.
 | `fair actions` | One of these happens at some point, if from then on one is always possible |
 | `stronglyFair actions` | The same if one is possible again and again |
 | `onlyWhile p` | Doesn't go on from states where this is false |
-| `canonical f` | Symmetry reduction: maps equivalent states to a single canonical state for deduplication. Fails if a rule tells the two apart |
+| `canonical f` | Deduplicate states with the same key. The checker detects some rule disagreements |
 
 - **`values` lists every action.** It takes the numbers from -3 to 3, the strings `""`,
   `"a"` and `"b"`, arrays of at most two elements, and `Generic` types with all their
   constructors, where a recursive type is in itself up to `depth` 2 times. `valuesFrom small { ints = [ 0, 100 ], depth = 1 }` takes others, and you can
   always write the list yourself. Your types need `Generic`.
+- **Symmetry is a promise.** Equivalent states must agree on enabled transitions,
+  successor classes, rules and fairness groups, including any renaming of actions.
+  The checker cannot establish that promise for you. Safety witnesses keep concrete
+  states. With symmetry, a liveness cycle describes transitions between classes.
 - **Visual counterexamples and graphs.** `stateGraph`, `traceDiagram`, and `counterexample`
   render bounded reachable state graphs, safety traces, and liveness lassos as Mermaid
   diagrams. `counterexample` and `findTrace` give `Right Nothing` if nothing is wrong, and a
-  `Left` if they reached their limit of states before they could tell.
+  `Left` if they reached their limit before they could tell. They omit `canReach`
+  because no individual path shows unreachability. The exhaustive state budget
+  includes initial states. A partly expanded state has unknown successors.
 - **Nothing has to happen unless you say so.** Users leave and servers go down. So
   `eventually` fails until `fair` says what does go on by itself.
 - **What is outside has to be in the state too**, such as requests that are under way.
@@ -540,6 +604,22 @@ as without this. They try every order, and say so, if
 - Library code, checked from its own source, such as `Data.Map`, `State` and `Except`
 - Most of `Data.Array`, `Data.List`, `Data.String`, `Data.Int` and `Data.Number`
 - `Effect` and `Aff` programs with exceptions
+
+The integer model preserves values outside the signed 32-bit range.
+`(bottom :: Int) / (-1)` is 2147483648, and `0 / (-5)` is negative zero. Both can
+pass through functions, records and `Int.toNumber`. `Int.fromNumber` also preserves
+negative zero. `==` and literal patterns treat both zeros alike. A proof using `===`
+distinguishes them because their reciprocals differ after conversion to `Number`.
+Adding zero explicitly coerces a value to a signed 32-bit word. This is why the
+induction example compares `evens n` with `n + 0`.
+
+Arrays keep JavaScript lengths through 4,294,967,295 and indices through 4,294,967,294.
+`Array.length`, `findIndex`, `findLastIndex` and `mapWithIndex` preserve those values.
+`Array.last`, `init` and `unsnoc` compute `length - 1` using signed arithmetic. Above
+2,147,483,648 elements, `last` and `unsnoc` return `Nothing`, and `init` interprets
+the negative slice endpoint relative to the end. As with other pure operations,
+proofs describe returned values. They do not guarantee that a requested allocation
+will succeed or that a result beyond JavaScript's maximum array length can be created.
 
 Nothing is known about other functions written in JavaScript, except that they return the same
 result for the same arguments. The checker lists the ones it took that on trust for. They
@@ -591,19 +671,32 @@ A theorem that reaches one of these fails and says why:
 | [packages](packages) | What you import, each with its own `spago.yaml` |
 | [cli](cli) | The checker: `src` translates to Lean, `lean` has the models, `explore` runs concurrent programs in every order |
 | [examples](examples) | What has to pass |
-| [test](test) | The tests, and `bogus`, which has to fail |
+| [test](test) | Tests and fixtures with [expected verdicts](test/expected.txt), including deliberately false laws and positive controls |
 
 ```sh
 npm test
 npm run prove
 npm run format
 npm run format:check
+npm run test:consumer
+npm run benchmark
 ```
 
 `Test.Database` needs `initdb` and `postgres` on `PATH` (on Debian/Ubuntu these are in
 `/usr/lib/postgresql/<version>/bin`), and `Test.Turso` needs `sqld` (the libSQL server).
 Both tests are skipped without them, and start a server of their own in a temporary folder
-when present.
+when present. CI requires both and runs on Node 22.15.0 and 26.
+
+The [model manifest](cli/lean/manifest.json) records the Lean toolchain, modeled
+declarations, package versions, source and FFI hashes and directly compared functions.
+The CLI rejects changed implementations in proof dependencies. After reviewing changes
+to [models](cli/lean/Models.lean), [arithmetic proofs](cli/lean/Arithmetic.lean),
+[tactics](cli/lean/Tactics.lean) or dependency sources, run `node test/manifest.js --write`
+and review the diff. [Boundary tests](test/array-bounds.lean) check maximum array
+lengths and indices symbolically. The [JavaScript comparisons](test/models.js)
+use sparse arrays to exercise the same boundaries without allocating billions of elements.
+The installed consumer test packs the CLI and uses a temporary workspace with local
+library sources. Benchmarks report measurements without enforcing wall-clock thresholds.
 
 To get `sqld`:
 
